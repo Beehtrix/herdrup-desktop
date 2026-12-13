@@ -19,6 +19,7 @@ import { composerExpanded } from "./gramModel";
 import { ConversationColumn } from "./conversationColumn";
 import { ComposerDictation } from "./dictation";
 import { markdown, readableMarkdown } from "./chatMarkdown";
+import type { ReplyImageLoader } from "./chatReplyImage";
 import { findText } from "./chatFind";
 import { applyOriginUpdates, bytes, chatDayLabel, chatDuration, chatReceipt, ciCheckIsCold, ciCheckIsFinished, ciCheckRow, ciCheckSheetTitle, ciChecksSummary, ciJobRow, currentPlan, cursorExpired, describeCiCheck, groupTranscript, liveWorkSteps, MAX_TERMINAL_INPUT_BYTES, mergeOlder, mergeTranscript, planDone, planWindow, readLive, remainingDraft, reviewIsFinished, reviewRow, reviewSheetTitle, reviewsSummary, rowShown, runningCommandPreview, subagentRow, subagentsSummary, TerminalSequence, workGroupHolding } from "./interactionModel";
 import { ChatTail, placeRows, workingDots } from "./chatTail";
@@ -474,6 +475,8 @@ class Detail {
   *  AgentView.transcriptOwnerOrigin, or an owner link's GuestChat): then only those are the
   *  owner's (isMine, drawnTurns, PromptSeeker). A guest's never is. */
  ownerOriginMarked = false;
+ /** Host serves `agent.transcript.image` (`capabilities.transcript_images`, herdr#896). */
+ transcriptImages = false;
  topicsOffer: TopicsOffer = { offered: false, refused: false };
  topics: TopicsPane | null = null;
  /** The agent's open topic suggestions as its list reports them (herdrup #788): one shows in the
@@ -2457,7 +2460,7 @@ class Detail {
    ownerDetails: () => this.hasOwnerDetails(),
    topicTranscriptUnsupported: () => this.topicTranscriptUnsupported,
    topicSessions: view.topicSessions,
-   renderRow: (row, unfolded, live) => this.renderRow(row, unfolded, live),
+   renderRow: (row, unfolded, live, topicID) => this.renderRow(row, unfolded, live, topicID ? { topic: topicID, subagent: "", review: "" } : undefined),
    // The Inbox's own cards, drawn into the topic's transcript; a topic's subagents don't open.
    renderPlan: (items, container, session) => this.renderPlan(items, container, session),
    renderSubagents: (agents, container) => this.renderSubagents(agents, container, false),
@@ -3325,6 +3328,7 @@ class Detail {
   this.jumpMine = !view.guest || !!chat?.ownerOrigin;
   this.topicTranscriptUnsupported = !!view.topicTranscriptUnsupported || !!chat?.topicTranscriptUnsupported;
   this.ownerOriginMarked = !!view.transcriptOwnerOrigin || !!chat?.transcriptOwnerOrigin;
+  this.transcriptImages = !!view.transcriptImages || !!chat?.transcriptImages;
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);
@@ -4938,7 +4942,7 @@ class Detail {
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const reviewLive = (!reviewIsFinished(review) || !!page?.working) && !this.guestPaused;
     const nodes = groupTranscript(entries, page?.working).map(row => {
-     const node = this.renderRow(row, unfolded, reviewLive);
+     const node = this.renderRow(row, unfolded, reviewLive, { topic, subagent: "", review: review.run_id });
      node.dataset.id = row.id;
      if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
      node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
@@ -5020,7 +5024,7 @@ class Detail {
     const expanded = new Set([...messages.querySelectorAll<HTMLDetailsElement>("details[open]")].map(node => node.dataset.id));
     const subagentLive = !!page?.working && !this.guestPaused;
     const nodes = groupTranscript(entries, page?.working).map(row => {
-     const node = this.renderRow(row, unfolded, subagentLive);
+     const node = this.renderRow(row, unfolded, subagentLive, { topic: "", subagent: id, review: "" });
      node.dataset.id = row.id;
      if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
      node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
@@ -5409,16 +5413,37 @@ class Detail {
   const row = el("div", "chat-day"); row.append(el("strong", "", day), document.createTextNode(` ${time}`));
   return row;
  }
- renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive()): HTMLElement {
+ renderRow(row: ChatRow, unfolded = this.unfoldedRelays, live = this.chatLive(), imageScope?: { topic: string; subagent: string; review: string }): HTMLElement {
   if (row.kind === "day") return this.renderDay(row.ms);
   if (row.kind === "work") return this.renderWork(row, live);
-  return this.renderEntry(row.entry, unfolded);
+  return this.renderEntry(row.entry, unfolded, imageScope);
  }
  /** Who reads this chat (ChatView.swift ChatViewer). */
  private viewer(): Viewer {
   return this.view?.guest ? { guest: true, me: this.view.guestSelf ?? "", owner: this.view.guestOwner ?? "" } : { guest: false };
  }
- renderEntry(entry: Entry, unfolded = this.unfoldedRelays): HTMLElement {
+ private replyImageLoader(scope?: { topic: string; subagent: string; review: string }): ReplyImageLoader {
+  const token = this.token;
+  const topic = scope?.topic ?? "";
+  const subagent = scope?.subagent ?? "";
+  const review = scope?.review ?? "";
+  const cacheScope = `${token}\0${topic}\0${subagent}\0${review}`;
+  return {
+   cacheScope,
+   supported: this.transcriptImages,
+   loadThumbnail: async (path, maxPx) => {
+    const img = await Desk.chatReplyImageThumbnail(token, path, topic, subagent, review, maxPx);
+    if (!img) throw new Error("Image unavailable");
+    return img;
+   },
+   loadFull: async (path) => {
+    const img = await Desk.chatReplyImageFull(token, path, topic, subagent, review);
+    if (!img) throw new Error("Image unavailable");
+    return img;
+   },
+  };
+ }
+ renderEntry(entry: Entry, unfolded = this.unfoldedRelays, imageScope?: { topic: string; subagent: string; review: string }): HTMLElement {
   if (entry.kind === "ask") return this.renderQuestion(entry, undefined, false, false);
   if (entry.kind === "note") return this.renderNote(entry);
   // A topic's or subagent's chat shows a suggestion without Start and Not now.
@@ -5470,7 +5495,7 @@ class Detail {
     }
     if (sent) { article.append(attachmentBundle(sent.files)); copied = caption; }
    }
-   else article.append(markdown(entry.text ?? ""));
+   else article.append(markdown(entry.text ?? "", { replyImageLoader: this.replyImageLoader(imageScope) }));
    this.bindMessageMenu(article, copied, entry.kind === "reply", entry.kind === "reply");
    return article;
   }

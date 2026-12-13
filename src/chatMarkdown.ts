@@ -7,10 +7,11 @@ import { MESSAGE_SANITIZE_CONFIG } from "./messageSanitize";
 import { accessibilityLabel, diagramKind, sanitizeSVG, svgVariables } from "./svgDiagram";
 import { chatMathExtension } from "./chatMath";
 import type * as MathRender from "./chatMathRender";
+import { chatReplyImageExtension, hydrateReplyImages, type ReplyImageLoader } from "./chatReplyImage";
 
-// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts), kept off the shared
-// instance that Gram renders with.
-const marked = new Marked(chatMathExtension);
+// Chat's own Markdown: marked's defaults plus LaTeX math (chatMath.ts) and local reply
+// images (chatReplyImage.ts), kept off the shared instance that Gram renders with.
+const marked = new Marked(chatMathExtension, chatReplyImageExtension);
 let mathRenderer: typeof MathRender | null = null;
 let mathLoading: Promise<typeof MathRender> | null = null;
 /** Typesets the math of `body`: at once when KaTeX is loaded, else once it is (its source shows
@@ -50,7 +51,7 @@ function mermaid(): Promise<Mermaid> {
  }
  return loading;
 }
-export function markdown(text: string): HTMLElement {
+export function markdown(text: string, options?: { replyImageLoader?: ReplyImageLoader }): HTMLElement {
  const body = document.createElement("div"); body.className = "chat-markdown";
  body.innerHTML = DOMPurify.sanitize(marked.parse(text, { async: false }) as string, MESSAGE_SANITIZE_CONFIG);
  body.addEventListener("click", (e) => {
@@ -109,6 +110,7 @@ export function markdown(text: string): HTMLElement {
   math: "chat-math",
  });
  if (body.querySelector(".chat-math")) typesetMath(body);
+ hydrateReplyImages(body, options?.replyImageLoader);
  return body;
 }
 

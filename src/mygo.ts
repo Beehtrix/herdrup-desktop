@@ -336,6 +336,11 @@ export interface AgentView {
    */
   transcriptOwnerOrigin?: boolean;
   /**
+   * TranscriptImages: the host serves `agent.transcript.image`
+   * (capabilities.transcript_images, herdr#896).
+   */
+  transcriptImages?: boolean;
+  /**
    * TopicSessions: the topics the agent's session file already holds
    * (topic_sessions, read from disk): the page offers Topics before or
    * without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -538,6 +543,20 @@ export interface ChatDismissReply {
 export interface ChatMenuChoice {
   id: string;
   item: string;
+}
+
+/**
+ * ChatReplyImage is one inline reply image payload ready for the WebView to
+ * render (thumbnail JPEG or full-resolution PNG/JPEG/GIF/WebP).
+ */
+export interface ChatReplyImage {
+  name: string;
+  mime: string;
+  size: number;
+  sha256: string;
+  width?: number;
+  height?: number;
+  dataBase64: string;
 }
 
 /** ConnState is the connection as the window shows it. */
@@ -890,6 +909,7 @@ export interface GuestChat {
    * guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
    */
   transcriptOwnerOrigin?: boolean;
+  transcriptImages?: boolean;
 }
 
 export interface GuestConnection {
@@ -2237,6 +2257,23 @@ export const Desk = {
   },
   chatPrompt(token: string, text: string): Promise<string> {
     return call("Desk.ChatPrompt", token, text);
+  },
+  /**
+   * ChatReplyImageFull fetches the full-resolution bytes of an assistant-referenced
+   * local image in bounded 512 KiB chunks, verifying SHA-256 integrity across
+   * chunks and capping reads at 25 MiB.
+   */
+  chatReplyImageFull(token: string, path: string, topic: string, subagent: string, review: string): Promise<ChatReplyImage | null> {
+    return call("Desk.ChatReplyImageFull", token, path, topic, subagent, review);
+  },
+  /**
+   * ChatReplyImageThumbnail fetches a JPEG thumbnail of an assistant-referenced
+   * local image via `agent.transcript.image` (`herdr#896`). When herdr reports
+   * `thumbnail_unavailable` (e.g. GIF or WebP), it automatically falls back to
+   * bounded chunked download so the WebView can still render the image.
+   */
+  chatReplyImageThumbnail(token: string, path: string, topic: string, subagent: string, review: string, maxPx: number): Promise<ChatReplyImage | null> {
+    return call("Desk.ChatReplyImageThumbnail", token, path, topic, subagent, review, maxPx);
   },
   /**
    * ChatTranscript returns protocol JSON so unknown transcript variants survive the

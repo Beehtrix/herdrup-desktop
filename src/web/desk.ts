@@ -7,7 +7,7 @@
 import topicsRetrySeconds from "../../app/topics_retry.json";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
+ Access as PageAccess, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -655,6 +655,115 @@ export function createGuestDesk(env: DeskEnv) {
   return JSON.stringify(out);
  }
 
+ const MAX_WEB_REPLY_IMAGE_BYTES = 25 * 1024 * 1024;
+
+ function decodeBase64Bytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+ }
+
+ function encodeBase64Bytes(bytes: Uint8Array): string {
+  const CHUNK = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+   binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
+ }
+
+ async function fetchWebReplyImageChunks(
+  v: MountedView,
+  baseParams: Record<string, unknown>,
+  signal: AbortSignal,
+ ): Promise<ChatReplyImage> {
+  type ChunkResult = {
+   name: string; mime: string; size: number; sha256: string; offset: number; data_base64: string;
+  };
+  for (let pass = 0; pass < 2; pass++) {
+   const parts: Uint8Array[] = [];
+   let offset = 0;
+   let totalSize = 0;
+   let name = "";
+   let mime = "";
+   let wantSha = "";
+   let changed = false;
+
+   while (true) {
+    let chunk: ChunkResult | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+     try {
+      chunk = await v.active.client.call<ChunkResult>(
+       "agent.transcript.image",
+       { ...baseParams, offset },
+       "transcript_image_chunk",
+       "transcript_images",
+       signal,
+      );
+      break;
+     } catch (error) {
+      if (error instanceof HerdrAPIError && error.code === "busy" && attempt < 2) {
+       await new Promise(resolve => setTimeout(resolve, 150 << attempt));
+       continue;
+      }
+      throw error;
+     }
+    }
+    if (!chunk) throw new Error("Image download failed.");
+    if (chunk.size <= 0 || chunk.size > MAX_WEB_REPLY_IMAGE_BYTES) {
+     throw new Error(`Image size ${chunk.size} out of bounds.`);
+    }
+    const shaLower = chunk.sha256.toLowerCase();
+    if (offset === 0) {
+     name = chunk.name;
+     mime = chunk.mime;
+     totalSize = chunk.size;
+     wantSha = shaLower;
+    } else if (shaLower !== wantSha || chunk.size !== totalSize) {
+     changed = true;
+     break;
+    }
+    const bytes = decodeBase64Bytes(chunk.data_base64);
+    if (offset + bytes.length > MAX_WEB_REPLY_IMAGE_BYTES) {
+     throw new Error("Image exceeds 25 MiB limit.");
+    }
+    parts.push(bytes);
+    offset += bytes.length;
+    if (bytes.length === 0 || offset >= totalSize) break;
+   }
+
+   if (changed) {
+    if (pass === 0) continue;
+    throw new Error("Image changed during download.");
+   }
+   if (offset !== totalSize) {
+    if (pass === 0) continue;
+    throw new Error("Truncated image download.");
+   }
+
+   const assembled = new Uint8Array(totalSize);
+   let pos = 0;
+   for (const part of parts) {
+    assembled.set(part, pos);
+    pos += part.length;
+   }
+   const gotSha = [...sha256(assembled)].map(b => b.toString(16).padStart(2, "0")).join("");
+   if (wantSha && gotSha !== wantSha) {
+    if (pass === 0) continue;
+    throw new Error("Image checksum mismatch.");
+   }
+   return {
+    name,
+    mime,
+    size: totalSize,
+    sha256: gotSha,
+    dataBase64: encodeBase64Bytes(assembled),
+   };
+  }
+  throw new Error("Image changed during download.");
+ }
+
  /** One agent.topics.* call; a refusal comes back in the app's words (topicsProblem). */
  async function topicsCall<R>(v: MountedView, method: string, params: Record<string, string>, tag: string): Promise<R> {
   try {
@@ -1266,6 +1375,7 @@ export function createGuestDesk(env: DeskEnv) {
     ...(caps?.transcript_agy === true ? { transcriptAgy: true } : {}),
     ...(caps?.agent_topics === true && caps.agent_transcript_topic !== true ? { topicTranscriptUnsupported: true } : {}),
     ...(v.active.owner && caps?.transcript_owner_origin === true ? { transcriptOwnerOrigin: true } : {}),
+    ...(caps?.transcript_images === true ? { transcriptImages: true } : {}),
    };
   },
 
@@ -1273,6 +1383,60 @@ export function createGuestDesk(env: DeskEnv) {
 
   async chatTranscript(token: string, after: string, before: string, subagent: string, heldFrom: string): Promise<string> {
    return transcript(token, subagent === "" ? { kind: "inbox" } : { kind: "subagent", subagent }, after, before, heldFrom);
+  },
+
+  async chatReplyImageThumbnail(token: string, path: string, topic: string, subagent: string, review: string, maxPx: number): Promise<ChatReplyImage | null> {
+   const v = viewOf(token);
+   const signal = within(v);
+   if (!await v.active.client.supports("transcript_images", signal)) {
+    throw new Error("This server doesn't support inline reply images.");
+   }
+   const clamped = Math.min(1024, Math.max(16, Math.round(maxPx || 640)));
+   const baseParams: Record<string, unknown> = { target: viewTarget(v), path };
+   if (topic !== "") baseParams.topic = topic;
+   if (subagent !== "") baseParams.subagent = subagent;
+   if (review !== "") baseParams.review = review;
+   for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+     const res = await v.active.client.call<{
+      name: string; mime: string; size: number; sha256: string; width: number; height: number; data_base64: string;
+     }>("agent.transcript.image", { ...baseParams, thumbnail: { max_px: clamped } }, "transcript_image_thumbnail", "transcript_images", signal);
+     return {
+      name: res.name,
+      mime: "image/jpeg",
+      size: res.size,
+      sha256: res.sha256,
+      width: res.width,
+      height: res.height,
+      dataBase64: res.data_base64,
+     };
+    } catch (error) {
+     if (error instanceof HerdrAPIError) {
+      if (error.code === "thumbnail_unavailable") {
+       return fetchWebReplyImageChunks(v, baseParams, signal);
+      }
+      if (error.code === "busy" && attempt < 2) {
+       await new Promise(resolve => setTimeout(resolve, 150 << attempt));
+       continue;
+      }
+     }
+     throw error;
+    }
+   }
+   throw new Error("Image renderer is busy.");
+  },
+
+  async chatReplyImageFull(token: string, path: string, topic: string, subagent: string, review: string): Promise<ChatReplyImage | null> {
+   const v = viewOf(token);
+   const signal = within(v);
+   if (!await v.active.client.supports("transcript_images", signal)) {
+    throw new Error("This server doesn't support inline reply images.");
+   }
+   const baseParams: Record<string, unknown> = { target: viewTarget(v), path };
+   if (topic !== "") baseParams.topic = topic;
+   if (subagent !== "") baseParams.subagent = subagent;
+   if (review !== "") baseParams.review = review;
+   return fetchWebReplyImageChunks(v, baseParams, signal);
   },
 
   async reviewTranscript(token: string, review: string, topic: string, after: string, before: string, heldFrom: string): Promise<string> {
