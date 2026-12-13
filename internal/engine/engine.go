@@ -98,6 +98,7 @@ type Client struct {
 	gramReply           bool // capabilities.gram_reply, until the herdr schema pin carries it
 	agentBackgroundWork bool // capabilities.agent_background_work, until the herdr schema pin carries it
 	guestFolderShare    bool // capabilities.guest_folder_share, until the herdr schema pin carries it
+	transcriptImages    bool // capabilities.transcript_images, until the herdr schema pin carries it
 }
 
 // New returns a client over t whose writes carry no input_source: a guest's,
@@ -280,6 +281,29 @@ func (c *Client) CachedGuestFolderShare() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.probed && c.guestFolderShare
+}
+
+// CachedTranscriptImages reports whether the last successful Ping advertised
+// capabilities.transcript_images (herdr#896, not yet in the pinned schema).
+func (c *Client) CachedTranscriptImages() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.probed && c.transcriptImages
+}
+
+// SupportsTranscriptImages reports whether the server advertises
+// capabilities.transcript_images, probing with Ping once if not yet probed.
+func (c *Client) SupportsTranscriptImages(ctx context.Context) bool {
+	c.mu.Lock()
+	probed, ok := c.probed, c.transcriptImages
+	c.mu.Unlock()
+	if probed {
+		return ok
+	}
+	if _, err := c.Ping(ctx); err != nil {
+		return false
+	}
+	return c.CachedTranscriptImages()
 }
 
 // gate refuses m when its capability is known to be missing.

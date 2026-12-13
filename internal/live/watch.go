@@ -46,6 +46,8 @@ type Update struct {
 	// TranscriptAgy is capabilities.transcript_agy from the same ping
 	// (read from raw JSON until the pinned herdr schema carries it).
 	TranscriptAgy bool
+	// TranscriptImages is capabilities.transcript_images from the same ping (herdr#896).
+	TranscriptImages bool
 	// GramReply is capabilities.gram_reply from the same ping (herdr#808).
 	GramReply bool
 	Live      bool // true when events_v2 drives updates, false when polling
@@ -71,6 +73,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 		return err
 	}
 	transcriptAgy := c.CachedTranscriptAgy()
+	transcriptImages := c.CachedTranscriptImages()
 	gramReply := c.CachedGramReply()
 	agentBgWork := c.CachedAgentBackgroundWork()
 	live := herdrapi.CapabilityEventsV2.Supported(pong.Capabilities)
@@ -95,7 +98,7 @@ func Watch(ctx context.Context, c *engine.Client, t Timing, update func(Update))
 	// they stand, and the ping's capabilities, which every update carries
 	// (Desk treats each update's capability fields as authoritative).
 	snapshot := func(at time.Time) Update {
-		return Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, GramReply: gramReply, Live: live, Listed: at}
+		return Update{Agents: agents, BackgroundWork: maps.Clone(bgWork), Pong: pong, TranscriptAgy: transcriptAgy, TranscriptImages: transcriptImages, GramReply: gramReply, Live: live, Listed: at}
 	}
 	load := func() {
 		loading = true

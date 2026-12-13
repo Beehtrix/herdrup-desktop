@@ -470,6 +470,8 @@ type link struct {
 	// transcriptAgy is capabilities.transcript_agy from the same ping
 	// (read outside the pinned herdr schema until the pin carries it).
 	transcriptAgy bool
+	// transcriptImages is capabilities.transcript_images from the same ping (herdr#896).
+	transcriptImages bool
 	// backgroundWork maps pane_id to running background work counts from
 	// agent.list / agent.background_work_changed when the server advertises
 	// capabilities.agent_background_work.
@@ -1595,7 +1597,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 		l.agentActionID = agentLinkIDs.Add(1)
 		// A new watch, on a new connection or session, starts from a new
 		// baseline: what needs you as it connects is not news.
-		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, nil
+		l.watch, l.groups, l.agents, l.needing, l.caps, l.transcriptAgy, l.transcriptImages, l.backgroundWork = &boardWatch{session: name, client: ec, ctx: wctx}, groups, nil, nil, nil, false, false, nil
 		d.mu.Unlock()
 		shown := false
 		err = live.Watch(wctx, ec, live.DefaultTiming, func(u live.Update) {
@@ -1646,7 +1648,7 @@ func (d *Desk) session(ctx context.Context, l *link, m Machine, password, label 
 				d.mu.Unlock()
 				return
 			}
-			l.agents, l.caps, l.transcriptAgy, l.backgroundWork, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.BackgroundWork, peers
+			l.agents, l.caps, l.transcriptAgy, l.transcriptImages, l.backgroundWork, d.peers = u.Agents, u.Pong.Capabilities, u.TranscriptAgy, u.TranscriptImages, u.BackgroundWork, peers
 			l.relabelVia = relabelRoute{view: view, caps: u.Pong.Capabilities, ctx: sctx}
 			var started []herdrapi.AgentInfo
 			l.needing, started = startedNeedingYou(l.needing, u.Agents)

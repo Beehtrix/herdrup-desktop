@@ -58,6 +58,9 @@ type AgentView struct {
 	// transcript, and the host's ping does not describe the peer) and for
 	// hosts whose ping does not advertise it.
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
+	// TranscriptImages: the host serves `agent.transcript.image`
+	// (capabilities.transcript_images, herdr#896).
+	TranscriptImages bool `json:"transcriptImages,omitempty"`
 	// TopicSessions: the topics the agent's session file already holds
 	// (topic_sessions, read from disk): the page offers Topics before or
 	// without a list answer (herdrup #745 topicsAvailable), and lists them
@@ -235,6 +238,7 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 				l.transcriptAgy,
 			TopicTranscriptUnsupported: l.guest == nil && l.caps != nil && herdrapi.CapabilityAgentTopics.Supported(l.caps) && !herdrapi.CapabilityAgentTranscriptTopic.Supported(l.caps),
 			TranscriptOwnerOrigin:      share.own && herdrapi.CapabilityTranscriptOwnerOrigin.Supported(l.caps),
+			TranscriptImages:           l.guest == nil && herdrapi.CapabilityAgentTranscript.Supported(l.caps) && l.transcriptImages,
 			TopicSessions:              topicSessions(agent.TopicSessions),
 		},
 		at: at, ctx: ctx, cancel: cancel, client: client,

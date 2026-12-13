@@ -313,6 +313,31 @@
 .chat-markdown td { font-size: calc(14.5px * var(--markdown-scale)); color: inherit; }
 .chat-markdown tbody td { border-top: 1px solid var(--color-hairline-quiet); }
 .chat-markdown td.chat-table-number { font-size: calc(13.5px * var(--markdown-scale)); font-variant-numeric: tabular-nums; text-align: right; }
+/* Inline reply images: neutral surface card + hairline frame (STYLE.md; no decorative colours). */
+.chat-markdown .chat-reply-image { margin: 4px 0; display: flex; flex-direction: column; width: fit-content; max-width: min(100%, 480px); border: 1px solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-surface); overflow: hidden; }
+.chat-markdown .chat-reply-image-btn { display: block; padding: 0; border: 0; background: transparent; cursor: zoom-in; text-align: left; max-width: 100%; }
+.chat-markdown .chat-reply-image-btn:focus-visible { outline: 2px solid var(--color-brand); outline-offset: -2px; }
+.chat-markdown .chat-reply-image-img { display: block; max-width: 100%; max-height: 320px; width: auto; height: auto; object-fit: contain; background: var(--color-ground); }
+.chat-markdown .chat-reply-image-caption { padding: 6px 12px 8px; border-top: 1px solid var(--color-hairline-quiet); font: 400 calc(13px * var(--markdown-scale))/1.4 var(--font-app); color: var(--color-text-dim); }
+.chat-markdown .chat-reply-image-fallback { display: flex; flex-direction: column; gap: 2px; padding: 8px 12px; }
+.chat-markdown .chat-reply-image-label { font: 600 calc(13px * var(--markdown-scale))/1.35 var(--font-machine); color: var(--color-text); overflow-wrap: anywhere; }
+.chat-markdown .chat-reply-image-status { font: 400 calc(12px * var(--markdown-scale))/1.35 var(--font-app); color: var(--color-text-dim); }
+/* Full-screen inline reply image lightbox dialog. */
+.chat-reply-image-lightbox { box-sizing: border-box; width: min(96vw, 1120px); max-width: 96vw; max-height: 92vh; padding: 0; border: 1px solid var(--color-hairline); border-radius: var(--radius-card); background: var(--color-ground); color: var(--color-text); overflow: hidden; }
+.chat-reply-image-lightbox[open] { display: flex; flex-direction: column; }
+.chat-reply-image-lightbox::backdrop { background: rgba(11, 13, 28, 0.82); }
+.chat-reply-image-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--color-hairline-quiet); background: var(--color-surface); }
+.chat-reply-image-lightbox-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.chat-reply-image-lightbox-title { font: 600 14px/1.3 var(--font-app); color: var(--color-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-reply-image-lightbox-detail { font: 400 12px/1.3 var(--font-machine); color: var(--color-text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-reply-image-lightbox-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.chat-reply-image-lightbox-action { display: inline-flex; align-items: center; justify-content: center; padding: 6px 12px; border: 1px solid var(--color-hairline); border-radius: var(--radius-control, 8px); background: transparent; color: var(--color-text-dim); font: 600 13px/1.2 var(--font-app); text-decoration: none; cursor: pointer; }
+.chat-reply-image-lightbox-action:hover { background: var(--color-surface-raised); color: var(--color-text); }
+button.chat-reply-image-lightbox-action { background: var(--color-surface-raised); color: var(--color-text); }
+.chat-reply-image-lightbox-action:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 1px; }
+.chat-reply-image-lightbox-stage { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; overflow: auto; flex: 1; min-height: 0; }
+.chat-reply-image-lightbox-img { display: block; max-width: 100%; max-height: calc(92vh - 110px); width: auto; height: auto; object-fit: contain; }
+.chat-reply-image-lightbox-status { margin: 0; font: 400 12px/1.3 var(--font-app); color: var(--color-text-dim); }
 .chat-markdown td.chat-table-gain { color: var(--chat-ok); }
 /* Math (chatMath.ts, chatMathRender.ts): KaTeX in the reply's ink, sized from the chat text
    (1.1em matches Computer Modern's smaller x-height to the app font). Display math is a leading

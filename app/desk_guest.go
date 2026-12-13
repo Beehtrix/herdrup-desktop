@@ -801,6 +801,7 @@ type GuestChat struct {
 	// transcript_owner_origin (herdr #630, told to owner browsers, never to
 	// guests), as AgentView.TranscriptOwnerOrigin; a desktop guest's never has it.
 	TranscriptOwnerOrigin bool `json:"transcriptOwnerOrigin,omitempty"`
+	TranscriptImages      bool `json:"transcriptImages,omitempty"`
 }
 
 // GuestChatAvailable follows the authenticated host's transcript capability.
@@ -820,6 +821,7 @@ func (d *Desk) GuestChatAvailable(ctx context.Context, token string) (GuestChat,
 		Available:                  err == nil && caps != nil && caps.AgentTranscript,
 		TranscriptAgy:              err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptAgy(),
 		TopicTranscriptUnsupported: err == nil && caps != nil && caps.AgentTopics && !caps.AgentTranscriptTopic,
+		TranscriptImages:           err == nil && caps != nil && caps.AgentTranscript && v.client.CachedTranscriptImages(),
 	}, err
 }
 

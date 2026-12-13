@@ -24,6 +24,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 			GramReply           bool `json:"gram_reply"`
 			AgentBackgroundWork bool `json:"agent_background_work"`
 			GuestFolderShare    bool `json:"guest_folder_share"`
+			TranscriptImages    bool `json:"transcript_images"`
 		} `json:"capabilities"`
 	}
 	_ = json.Unmarshal(raw, &extra)
@@ -33,6 +34,7 @@ func (c *Client) Ping(ctx context.Context) (herdrapi.ResponseResultPong, error) 
 	c.gramReply = extra.Capabilities.GramReply
 	c.agentBackgroundWork = extra.Capabilities.AgentBackgroundWork
 	c.guestFolderShare = extra.Capabilities.GuestFolderShare
+	c.transcriptImages = extra.Capabilities.TranscriptImages
 	c.mu.Unlock()
 	return pong, nil
 }
@@ -581,4 +583,40 @@ func (c *Client) AgentTopicsDismissSuggestion(ctx context.Context, p herdrapi.Ag
 // proposals arrive later as open suggestions.
 func (c *Client) AgentTopicsOrganise(ctx context.Context, p herdrapi.AgentTopicsOrganiseParams) (herdrapi.ResponseResultAgentTopicsOrganiseStarted, error) {
 	return call[herdrapi.ResponseResultAgentTopicsOrganiseStarted](ctx, c, "agent.topics.organise", p)
+}
+
+// AgentTranscriptImageThumbnail calls `agent.transcript.image` with `thumbnail`
+// (`herdr#896`, capability `transcript_images`).
+func (c *Client) AgentTranscriptImageThumbnail(ctx context.Context, p herdrapi.AgentTranscriptImageParams) (herdrapi.ResponseResultTranscriptImageThumbnail, error) {
+	var zero herdrapi.ResponseResultTranscriptImageThumbnail
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "agent.transcript.image", p, &raw); err != nil {
+		return zero, c.mapError("agent.transcript.image", err)
+	}
+	var out herdrapi.ResponseResultTranscriptImageThumbnail
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "agent.transcript.image", Err: err}
+	}
+	if out.Type != "transcript_image_thumbnail" {
+		return zero, fmt.Errorf("engine: agent.transcript.image unexpected result type %q", out.Type)
+	}
+	return out, nil
+}
+
+// AgentTranscriptImageChunk calls `agent.transcript.image` without `thumbnail`
+// (`herdr#896`, capability `transcript_images`), reading one <= 512 KiB chunk.
+func (c *Client) AgentTranscriptImageChunk(ctx context.Context, p herdrapi.AgentTranscriptImageParams) (herdrapi.ResponseResultTranscriptImageChunk, error) {
+	var zero herdrapi.ResponseResultTranscriptImageChunk
+	var raw json.RawMessage
+	if err := c.t.Call(ctx, "agent.transcript.image", p, &raw); err != nil {
+		return zero, c.mapError("agent.transcript.image", err)
+	}
+	var out herdrapi.ResponseResultTranscriptImageChunk
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return zero, &DecodeError{Method: "agent.transcript.image", Err: err}
+	}
+	if out.Type != "transcript_image_chunk" {
+		return zero, fmt.Errorf("engine: agent.transcript.image unexpected result type %q", out.Type)
+	}
+	return out, nil
 }

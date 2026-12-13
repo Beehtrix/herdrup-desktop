@@ -73,7 +73,7 @@ export interface TopicsHost {
  topicSessions: readonly TopicSession[];
  /** The chat's renderer for one transcript row; a question in it is not answered here (#745
   *  ChatModel.answersQuestions: a topic's question is the Inbox's, in the terminal). */
- renderRow(row: ChatRow, unfolded: Set<string>, live: boolean): HTMLElement;
+ renderRow(row: ChatRow, unfolded: Set<string>, live: boolean, topicID?: string): HTMLElement;
  /** The chat's to-do card, subagents card and Gitmoot review card (interaction.ts), drawn into a
   *  topic's transcript as into the Inbox's; a topic's subagents don't open, its reviews do (herdr
   *  pages a review within the topic it was requested from). */
@@ -1460,7 +1460,7 @@ class TopicChat {
    const signature = JSON.stringify(row.kind === "work" ? [rowShown(row, now), rowLive] : rowShown(row, now));
    const old = kept.get(row.id);
    if (old?.dataset.signature === signature) return old;
-   const node = this.host.renderRow(row, this.unfolded, working);
+   const node = this.host.renderRow(row, this.unfolded, working, this.topic.topic_id);
    node.dataset.id = row.id; node.dataset.signature = signature;
    if (node instanceof HTMLDetailsElement) node.open = expanded.has(row.id);
    node.querySelectorAll<HTMLDetailsElement>("details").forEach(detail => { detail.open = expanded.has(detail.dataset.id); });
