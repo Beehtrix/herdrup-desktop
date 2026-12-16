@@ -65,7 +65,9 @@ import { chatSkeleton } from "./skeleton";
 import { parseAttachmentPrompt, type PromptFile } from "./chatAttachments";
 import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.svg?url";
 import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
-import { appleSymbols } from "./platform";
+import { appleSymbols, webGuest } from "./platform";
+import { ChatTools } from "./chatTools";
+import { linkChatFiles } from "./chatFiles";
 import { sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
@@ -545,6 +547,9 @@ class Detail {
  body = el("div", "interaction-body");
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
+ private tools?: ChatTools;
+ private toolsToggle?: HTMLButtonElement;
+ private toolsOverlay = false;
  keyRow = el("div", "terminal-key-row");
  // A guest's question line above the composer (GuestPaneView.noteRow, GuestPaneView.swift:557-581).
  guestBanner = el("div", "guest-question-banner");
@@ -988,7 +993,7 @@ class Detail {
   let enterSend: PaneSendRecord | null = null;
   if (this.statusText) {
    text = this.statusText;
-  } else if (this.terminalStatus && this.mode === "terminal") {
+  } else if (this.terminalStatus && this.terminalVisible) {
    text = this.terminalStatus;
   } else if (this.connectionStatus) {
    text = this.connectionStatus;
@@ -1708,7 +1713,7 @@ class Detail {
   if (!view || this.disposed) return;
   void Desk.paneMenu({
    paneID: view.paneID, plain: this.plainTerminal,
-   hasSelection: this.mode === "terminal" && !!this.terminal?.hasSelection(),
+   hasSelection: this.terminalVisible && !!this.terminal?.hasSelection(),
    canShare: !this.plainTerminal && sharesAgent(view.guest, this.ownerScope),
   }).catch(error => { if (!this.disposed) this.setStatus(errorText(error)); });
  }
@@ -2424,6 +2429,7 @@ class Detail {
   this.messageMenu = null;
  }
  stopSurface() {
+  this.tools?.dispose();
   closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
   clearInterval(this.statusTimer);
   this.dismissChatSheets();
@@ -2461,7 +2467,66 @@ class Detail {
  }
  dispose() { this.disposed = true; this.paneSends.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
- textSurface(): TextSurface { return this.mode === "terminal" ? "terminal" : "chat"; }
+ textSurface(): TextSurface { return this.mode === "terminal" || (this.tools?.docked && this.terminalSurface.contains(document.activeElement)) ? "terminal" : "chat"; }
+ private get terminalVisible() { return this.mode === "terminal" || !!this.tools?.docked; }
+ private placeTerminal() {
+  const visible = this.terminalVisible;
+  this.terminalSurface.inert = !visible;
+  this.terminalSurface.setAttribute("aria-hidden", String(!visible));
+  this.terminalSurface.classList.toggle("covered", !visible);
+  if (!this.mounted) return;
+  if (this.tools?.docked) {
+   if (this.terminalSurface.parentElement !== this.tools.terminal) {
+    this.tools.terminal.append(this.terminalSurface);
+    if (!this.terminalOpened) void this.ensureTerminal(this.generation);
+    else this.focusTerminal();
+   }
+  } else if (this.terminalSurface.parentElement !== this.body) {
+   this.body.insertBefore(this.terminalSurface, this.chatSurface);
+  }
+ }
+ private syncToolsOverlay() {
+  const covered = !!this.tools?.overlays;
+  if (this.toolsOverlay === covered) return;
+  this.toolsOverlay = covered;
+  if (this.toolbar) this.toolbar.inert = covered;
+  this.syncOverlayInert();
+  this.shownChanged();
+ }
+ private chatTools() {
+  if (this.tools) return this.tools;
+  const tools = this.tools = new ChatTools({
+   changed: () => {
+    const open = !tools.element.hidden;
+    if (open && this.sidebar) void this.setSidebar(false);
+    this.toolsToggle!.setAttribute("aria-expanded", String(open));
+    this.placeTerminal();
+    this.syncToolsOverlay();
+    this.renderStatus();
+    this.relayout();
+    if (!open && !this.toolsToggle!.hidden) this.toolsToggle!.focus();
+   },
+   read: path => Desk.chatFile(this.token, path),
+   jump: id => void this.jumpToPromptFromHistory(id),
+   latest: () => { this.promptSeek.cancel(); this.closeFind(); this.glideChatToLatest(); },
+   reuse: text => {
+    if (this.input.disabled || this.topicOpen) { this.composerNote("The composer is unavailable."); return; }
+    this.input.value += (this.input.value && !/\s$/.test(this.input.value) ? "\n" : "") + text;
+    this.input.dispatchEvent(new Event("input"));
+    this.input.focus();
+   },
+   earlier: async () => {
+    const outcome = await this.loadEarlier(this.generation);
+    if (outcome === "none" && this.olderLoad === "failed") throw new Error("Couldn’t load earlier messages");
+   },
+   expandTerminal: () => void this.chooseMode("terminal"),
+   reconnect: () => { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); },
+  }, this.view!.heading);
+  root.append(tools.element);
+  this.modeResize?.observe(tools.element);
+  tools.update(this.entries, this.ownerOriginMarked, this.paging);
+  return tools;
+ }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
  topicsAvailable(): boolean { return topicsShown(this.topicsCapable, this.topicsOffer, !!this.view?.topicSessions?.length); }
  resolvedChoice(): PageChoice { return resolvedChoice(this.asked, this.chatAvailable, this.topicsAvailable()); }
@@ -2526,14 +2591,14 @@ class Detail {
   *  Prompts menu, which sits outside the body (an open menu or a pending open could still send).
   *  A Save prompt form stays open with what was typed: it sends nothing to the conversation. */
  private syncOverlayInert() {
-  const covered = this.mode === "chat" && this.sidebar && this.sidebarOverlays();
+  const covered = this.toolsOverlay || (this.mode === "chat" && this.sidebar && this.sidebarOverlays());
   if (covered && !this.body.inert) { this.dictation.stop(); this.prompts.closeMenu(); }
   this.body.inert = covered;
  }
  /** The ONE answer to "the Inbox conversation is on screen" (topicsModel.inboxVisible): shown Chat,
   *  no topic or draft over it, no sidebar covering it, the page not hidden. */
  inboxVisible(pageHidden: boolean): boolean {
-  return inboxVisible({ chat: !this.disposed && !this.plainTerminal && this.mode === "chat", topicOpen: this.topicOpen, sidebar: this.sidebar, overlays: this.sidebarOverlays(), hidden: pageHidden });
+  return inboxVisible({ chat: !this.disposed && !this.plainTerminal && this.mode === "chat", topicOpen: this.topicOpen, sidebar: this.sidebar, overlays: this.sidebarOverlays(), hidden: pageHidden || this.toolsOverlay });
  }
  /** Every input of inboxVisible (a topic covering, the sidebar opening or closing, the overlay layout
   *  changing) tells prompt history through here. */
@@ -2542,6 +2607,8 @@ class Detail {
  private topicCovers(covering: boolean) {
   if (this.topicOpen === covering) return;
   this.topicOpen = covering;
+  if (this.toolsToggle) this.toolsToggle.hidden = covering || this.mode !== "chat";
+  if (covering) this.tools?.close();
   if (covering) this.body.dataset.topic = "open"; else delete this.body.dataset.topic;
   if (covering && this.findOpen) this.toggleFind(false);
   if (this.findToggle) this.findToggle.hidden = covering;
@@ -2590,6 +2657,7 @@ class Detail {
  private observeToolbar(bar: HTMLElement, modes: HTMLElement) {
   if (typeof ResizeObserver !== "undefined") {
    this.modeResize = new ResizeObserver(() => {
+    this.syncToolsOverlay();
     this.syncToolbarInset();
     this.positionModeThumb(true);
    });
@@ -2646,6 +2714,8 @@ class Detail {
   this.prediction?.reset();
   if (mode !== "chat") { this.promptSeek.cancel(); this.beginChatNav(); }
   this.mode = mode; this.sidebar = sidebar;
+  if (this.toolsToggle) this.toolsToggle.hidden = mode !== "chat" || this.topicOpen;
+  if (mode !== "chat" || sidebar) this.tools?.close();
   if (prevMode !== mode) { this.chatError = ""; this.setStatus(""); }
   this.placeComposer();
   if (mode !== "chat") this.dismissChatSheets();
@@ -2663,9 +2733,7 @@ class Detail {
   this.positionModeThumb(!wasMounted);
   this.chatSurface.hidden = mode !== "chat";
   this.updateChatJump();
-  this.terminalSurface.inert = mode !== "terminal";
-  this.terminalSurface.setAttribute("aria-hidden", String(mode !== "terminal"));
-  this.terminalSurface.classList.toggle("covered", mode !== "terminal");
+  this.placeTerminal();
   this.syncOverlayInert();
   // Prompt History reads what is on screen once mode, sidebar and topic cover agree: told before
   // topics.place restored a retained topic, it saw a bare Inbox and marked its replies read.
@@ -2784,7 +2852,7 @@ class Detail {
     this.setTerminalState({ kind: "ready", streamID });
     if (this.terminalStatusKind === "reconnect") this.setTerminalStatus("");
     this.fitTerminal?.();
-    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.mode === "terminal" && !this.findOpen && !this.focusInOtherTextField()) {
+    if ((opts.focusOnReady || this.needsInitialTerminalFocus) && this.terminalVisible && !this.findOpen && !this.focusInOtherTextField()) {
      this.focusTerminal();
     }
     this.schedulePaneDrain();
@@ -3088,13 +3156,13 @@ class Detail {
   this.historyButton.textContent = this.historyLoading ? "Loading earlier output…" : "Load earlier output";
   if (!schedule) return;
   clearTimeout(this.historyTimer);
-  if (nearTop && this.historyArmed && this.historyCursor && !this.historyLoading && this.mode === "terminal" && !this.disposed) {
+  if (nearTop && this.historyArmed && this.historyCursor && !this.historyLoading && this.terminalVisible && !this.disposed) {
    this.historyTimer = window.setTimeout(() => { void this.olderTerminal(); }, Math.max(300, this.historyRetryAt - Date.now()));
   }
  }
  async olderTerminal() {
   const term = this.terminal, cursor = this.historyCursor;
-  if (!term || !this.isTerminalReady() || !cursor || this.historyLoading || this.mode !== "terminal" || term.buffer.active.type !== "normal" || term.buffer.active.viewportY >= term.rows) return;
+  if (!term || !this.isTerminalReady() || !cursor || this.historyLoading || !this.terminalVisible || term.buffer.active.type !== "normal" || term.buffer.active.viewportY >= term.rows) return;
   const request = ++this.historyRequest, stream = this.terminalID;
   const current = () => !this.disposed && request === this.historyRequest && term === this.terminal && stream === this.terminalID && cursor === this.historyCursor;
   this.historyLoading = true; this.updateHistoryPaging();
@@ -3208,7 +3276,7 @@ class Detail {
    // Swift gives the writer the warm terminal's room, including its key-row allowance; under a
    // topic, the room its conversation leaves.
    const topic = this.sendsToTopic();
-   const room = topic ? topic.room() : this.terminalSurface.clientHeight;
+   const room = topic ? topic.room() : this.tools?.docked ? this.chatSurface.clientHeight - 50 : this.terminalSurface.clientHeight;
    this.input.style.height = `${this.editor!.update(lines, room, lineHeight)}px`;
    // Under a topic the composer and its lines sit in the topic's column, in flow.
    if (topic) { composer.style.bottom = ""; this.fitPromptBubbles(); return; }
@@ -3345,6 +3413,14 @@ class Detail {
   this.topicsCapable = chatAvailable && ompHarness(view.harness) && await Desk.topicsAvailable(this.token).catch(() => false);
   if (this.disposed) return;
   if (this.topicsCapable) this.mountTopics(view);
+  if (chatAvailable && !view.guest && !webGuest && !this.plainTerminal) {
+   const toggle = this.toolsToggle = button("", () => this.chatTools().toggle());
+   toggle.className = "tools-toggle icon-button icon-button-round glass glass-control glass-pill";
+   toggle.setAttribute("aria-label", "Chat tools"); toggle.setAttribute("aria-expanded", "false");
+   tooltip(toggle, "Chat tools");
+   toggle.append(el("span", "tool-icon ti-sidebar"));
+   this.toolbar!.append(toggle);
+  }
   modes.hidden = !chatAvailable && !view.guestGram;
   if (view.guest) {
    this.guestChat = chatAvailable;
@@ -3395,6 +3471,7 @@ class Detail {
     this.recoveryBaselineExpired = false;
     this.chatResetLanded = { poll, after: page.after };
     if (this.chat && this.chat.session_id !== page.session_id) {
+     this.tools?.reset();
      // A session rollover starts a fresh cold-CI fast-poll budget for the new session.
      this.coldCiBudget.reset();
      this.clearColdCiDeadlineTimer();
@@ -3437,6 +3514,7 @@ class Detail {
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
    this.entries = live.entries; this.chat = page; this.chatFailed = false; this.chatInitialRetrying = false;
+   this.tools?.update(this.entries, this.ownerOriginMarked, this.paging);
    if (this.hasOwnerDetails()) this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
    this.chatLandedPoll = poll;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
@@ -3725,6 +3803,7 @@ class Detail {
    const beforeRows = this.drawFrom !== null ? this.chatRows() : [];
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
+   this.tools?.update(this.entries, this.ownerOriginMarked, this.paging);
    this.syncDrawnAnchorAfterPrepend(beforeRows);
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });
@@ -4003,6 +4082,9 @@ class Detail {
    if (row.kind === "entry" && row.entry.kind === "ask") {
     captureAsk(row.entry.id, old, node);
     if (capturedFocus) askRestores.push({ askID: row.entry.id, node, captured: capturedFocus, skipControlRestore });
+   }
+   if (this.toolsToggle && (row.kind === "work" || (row.kind === "entry" && (row.entry.kind === "user" || row.entry.kind === "reply")))) {
+    linkChatFiles(node, path => { if (!this.disposed) void this.chatTools().read(path); });
    }
    node.dataset.id = row.id; node.dataset.signature = signature;
    // Whether the row keeps the reader's place (noteChatPlace), told by its kind and never its key

@@ -1,0 +1,187 @@
+/* ChatView right-sidebar file preview (HTML, Markdown, raster image, source text).
+   Uses only design tokens from tokens.css so light and dark themes stay aligned. */
+
+.chat-file-preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  margin: 0 10px;
+  border-radius: 12px;
+  background: var(--color-ground-machine);
+  color: var(--color-text);
+  font-family: var(--font-app);
+}
+
+.chat-file-preview[hidden] {
+  display: none;
+}
+
+/* Toolbar-right controls inserted by the host toolbar. */
+.chat-file-preview-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-stack-small);
+  flex: none;
+}
+
+.chat-file-preview-controls[hidden] {
+  display: none;
+}
+
+.cfp-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-stack-tight);
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-ground-machine);
+}
+
+.cfp-seg[hidden] {
+  display: none;
+}
+
+.agent-detail button.cfp-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 var(--space-stack-medium);
+  border: 0;
+  border-radius: var(--radius-badge-square);
+  background: transparent;
+  color: var(--color-text-dim);
+  font: var(--text-marker-pill-weight) 12px/1 var(--font-app);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--motion-quick-duration, 140ms) var(--motion-quick-ease, ease),
+    color var(--motion-quick-duration, 140ms) var(--motion-quick-ease, ease);
+}
+
+.agent-detail button.cfp-seg-btn--icon {
+  width: 26px;
+  padding: 0;
+}
+
+.cfp-seg-btn:hover {
+  color: var(--color-text);
+}
+
+.agent-detail button.cfp-seg-btn[aria-pressed="true"] {
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+}
+
+.cfp-seg-btn:focus-visible {
+  outline: var(--size-focus-ring) solid var(--color-brand);
+  outline-offset: 1px;
+}
+
+.cfp-html-stage[hidden] { display: none; }
+
+/* HTML static preview stage (desktop full-bleed card or centered phone frame). */
+.cfp-html-stage {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.cfp-html-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  min-height: 0;
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-card);
+  color-scheme: light;
+  background: Canvas;
+}
+
+.cfp-html-stage[data-viewport="phone"] .cfp-html-frame {
+  width: min(375px, 100%);
+  border-radius: var(--radius-group);
+}
+
+/* Formatted Markdown document view. */
+.cfp-markdown {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-screen-inset) var(--space-row-lead);
+  user-select: text;
+}
+
+.cfp-markdown .chat-markdown :is(h1, h2, h3, h4, h5, h6) {
+  color: var(--color-text);
+}
+
+/* Raster image viewer (png, jpeg, gif, webp). */
+.cfp-image-stage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-screen-inset);
+  overflow: auto;
+}
+
+.cfp-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border: var(--size-hairline) solid var(--color-hairline);
+  border-radius: var(--radius-tile);
+  background: var(--color-ground-machine);
+}
+
+/* Source / raw text viewer (HTML Code, Markdown raw, source files). */
+.cfp-source {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-screen-inset);
+  overflow: auto;
+  background: var(--chat-code-background);
+  color: var(--chat-code-text);
+  font: 400 13px/1.55 var(--font-machine);
+  tab-size: 2;
+  white-space: pre;
+  user-select: text;
+}
+
+.cfp-source .code-keyword { color: var(--chat-keyword); }
+.cfp-source .code-string { color: var(--chat-string); }
+.cfp-source .code-comment { color: var(--chat-comment); }
+.cfp-source .code-function { color: var(--chat-function); }
+.cfp-source .code-number { color: var(--chat-number); }
+.cfp-source .code-type { color: var(--chat-type); }
+.cfp-source .code-op { color: var(--chat-op); }
+.cfp-source .code-inserted { color: var(--chat-inserted); }
+.cfp-source .code-deleted { color: var(--chat-deleted); }
+
+:root[data-theme="light"] .cfp-seg {
+  background: var(--color-surface);
+}
+
+:root[data-theme="light"] .cfp-seg-btn[aria-pressed="true"] {
+  background: var(--color-on-accent);
+  color: var(--color-text);
+}
+
+:root[data-theme="light"] .cfp-image {
+  background: var(--color-surface);
+}

@@ -7,7 +7,7 @@
 import topicsRetrySeconds from "../../app/topics_retry.json";
 import { sha256 } from "@noble/hashes/sha2.js";
 import type {
- Access as PageAccess, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
+ Access as PageAccess, AgentTarget, AgentView, AskFormValue, AvatarPhoto, BoardUpdate, ChatAnswerFormReply, ChatAnswerReply, ChatDismissReply, ChatFile, ChatReplyImage, ConnState, Desk as GoDesk, Features, GuestChat, GuestConnection, GuestInvitation, GuestMenuKeyReply,
  GuestShareDetails, PaneMenuOptions, PaneStreamFrame, SyncedShare, TerminalHistoryPage, TopicSendReply, TopicsUpdate,
 } from "../mygo";
 import { GuestError, HerdrAPIError, NotSentError, notSent, timedOut } from "../webguest/errors";
@@ -1369,6 +1369,10 @@ export function createGuestDesk(env: DeskEnv) {
 
   async chatTranscript(token: string, after: string, before: string, subagent: string, heldFrom: string): Promise<string> {
    return transcript(token, subagent === "" ? { kind: "inbox" } : { kind: "subagent", subagent }, after, before, heldFrom);
+  },
+
+  async chatFile(_token: string, _filePath: string): Promise<ChatFile> {
+   throw new Error("File preview is only available in the native desktop app.");
   },
 
   async chatReplyImageThumbnail(token: string, path: string, topic: string, subagent: string, review: string, maxPx: number): Promise<ChatReplyImage | null> {

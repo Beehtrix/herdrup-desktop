@@ -134,6 +134,7 @@ type interaction struct {
 	// and write names the terminal (viewTarget).
 	folderMember   bool
 	memberTerminal string
+	cwd            string
 }
 
 // viewTarget is the target every herdr call of the view names, reads
@@ -249,6 +250,9 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	}
 	if agent.Name != nil {
 		v.recipient = strings.TrimSpace(*agent.Name)
+	}
+	if agent.Cwd != nil {
+		v.cwd = *agent.Cwd
 	}
 	return d.mountInteractionLocked(v), nil
 }
