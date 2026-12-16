@@ -1,0 +1,541 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jerryfane/herdrup-desktop/internal/bridge"
+	"github.com/jerryfane/herdrup-desktop/internal/herdrapi"
+)
+
+const (
+	maxChatFilePathBytes  = 4096
+	maxChatTextFileBytes  = 2 << 20  // 2 MiB for text/source/HTML/Markdown
+	maxChatImageFileBytes = 10 << 20 // 10 MiB for PNG/WebP/JPEG/GIF
+	chatFileTimeout       = 15 * time.Second
+)
+
+// ChatFile is a bounded regular file read from the active agent's SSH host for
+// explicit owner-initiated preview in the native desktop ChatView sidebar.
+type ChatFile struct {
+	Name       string `json:"name"`
+	Mime       string `json:"mime"`
+	Size       int    `json:"size"`
+	DataBase64 string `json:"dataBase64"`
+}
+
+// ChatFile reads one bounded regular file referenced in chat from the active
+// owner agent's already-established SSH connection. Guests, federated peer
+// agents, URLs, symlinks, dotfiles, secrets, and unsupported file types are
+// refused.
+func (d *Desk) ChatFile(ctx context.Context, token, filePath string) (ChatFile, error) {
+	sshClient, viewCtx, cwd, err := d.prepareChatFileCall(token)
+	if err != nil {
+		return ChatFile{}, err
+	}
+
+	spec, err := validateChatFileRequest(filePath, cwd)
+	if err != nil {
+		return ChatFile{}, err
+	}
+
+	reqCtx, cancelView := viewRequest(ctx, viewCtx)
+	defer cancelView()
+	reqCtx, cancelTimeout := context.WithTimeout(reqCtx, chatFileTimeout)
+	defer cancelTimeout()
+
+	res, err := sshClient.ReadFile(reqCtx, spec.cwd, spec.reqPath, spec.maxBytes)
+	if err != nil {
+		return ChatFile{}, mapChatFileReadError(err)
+	}
+
+	// Ensure the view did not close or switch while the remote read was in flight.
+	if _, err := d.agentView(token); err != nil {
+		return ChatFile{}, err
+	}
+
+	realSpec, err := validateResolvedChatFile(res.RealPath, res.RealCwd, spec.isRelative)
+	if err != nil {
+		return ChatFile{}, err
+	}
+	if int64(len(res.Data)) > realSpec.maxBytes {
+		return ChatFile{}, errors.New("File exceeds the preview size limit.")
+	}
+	if err := validateChatFileContent(res.Data, realSpec.mime, realSpec.isImage); err != nil {
+		return ChatFile{}, err
+	}
+
+	return ChatFile{
+		Name:       path.Base(res.RealPath),
+		Mime:       realSpec.mime,
+		Size:       len(res.Data),
+		DataBase64: base64.StdEncoding.EncodeToString(res.Data),
+	}, nil
+}
+
+func (d *Desk) prepareChatFileCall(token string) (*bridge.Client, context.Context, string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v := d.interaction
+	if v == nil || v.Token != token || !d.currentLocked(v.at) || v.ctx.Err() != nil {
+		return nil, nil, "", errors.New("agent view changed; request was not sent")
+	}
+	l := d.link
+	if v.Guest || l == nil || l.guest != nil || l.client == nil {
+		return nil, nil, "", errors.New("File preview is only available for your own SSH connections.")
+	}
+	if !v.guestShare.own {
+		return nil, nil, "", errors.New("File preview is not available for federated peer agents.")
+	}
+	cwd := v.cwd
+	if i := slices.IndexFunc(l.agents, func(a herdrapi.AgentInfo) bool { return a.PaneID == v.PaneID }); i >= 0 {
+		if l.agents[i].Cwd != nil && *l.agents[i].Cwd != "" {
+			cwd = *l.agents[i].Cwd
+		}
+	}
+	return l.client, v.ctx, cwd, nil
+}
+
+type chatFileSpec struct {
+	reqPath    string
+	cwd        string
+	isRelative bool
+	mime       string
+	maxBytes   int64
+	isImage    bool
+}
+
+func validateChatFileRequest(rawPath, rawCwd string) (chatFileSpec, error) {
+	if rawPath == "" || strings.TrimSpace(rawPath) == "" || len(rawPath) > maxChatFilePathBytes {
+		return chatFileSpec{}, errors.New("Invalid file path.")
+	}
+	for i := 0; i < len(rawPath); i++ {
+		if rawPath[i] < 0x20 || rawPath[i] == 0x7f {
+			return chatFileSpec{}, errors.New("Invalid file path.")
+		}
+	}
+	lower := strings.ToLower(rawPath)
+	if strings.Contains(rawPath, "://") ||
+		strings.HasPrefix(lower, "data:") ||
+		strings.HasPrefix(lower, "mailto:") ||
+		strings.HasPrefix(lower, "javascript:") {
+		return chatFileSpec{}, errors.New("URLs cannot be opened as files.")
+	}
+	if rawPath == "~" || strings.HasPrefix(rawPath, "~/") {
+		return chatFileSpec{}, errors.New("Home-relative paths are not supported; use a workspace or absolute path.")
+	}
+	if strings.HasSuffix(rawPath, "/") {
+		return chatFileSpec{}, errors.New("Only regular files can be previewed.")
+	}
+	if hasDotDotSegment(rawPath) {
+		return chatFileSpec{}, errors.New("Path traversal is not allowed.")
+	}
+
+	isRelative := !strings.HasPrefix(rawPath, "/")
+	cleanReq := path.Clean(rawPath)
+	if cleanReq == "." || cleanReq == "/" || cleanReq == ".." || strings.HasPrefix(cleanReq, "../") {
+		return chatFileSpec{}, errors.New("Invalid file path.")
+	}
+
+	cleanCwd := ""
+	if rawCwd != "" {
+		if !strings.HasPrefix(rawCwd, "/") || hasControlChars(rawCwd) {
+			return chatFileSpec{}, errors.New("Agent working directory is invalid.")
+		}
+		cleanCwd = path.Clean(rawCwd)
+	}
+	if isRelative && cleanCwd == "" {
+		return chatFileSpec{}, errors.New("Agent working directory is unavailable for relative paths.")
+	}
+
+	mime, maxBytes, isImage, ok := classifyChatFileType(cleanReq)
+	if !ok {
+		return chatFileSpec{}, errors.New("This file type is not supported for preview.")
+	}
+	if err := checkChatFileSafety(cleanReq, cleanCwd, isRelative); err != nil {
+		return chatFileSpec{}, err
+	}
+
+	return chatFileSpec{
+		reqPath:    cleanReq,
+		cwd:        cleanCwd,
+		isRelative: isRelative,
+		mime:       mime,
+		maxBytes:   maxBytes,
+		isImage:    isImage,
+	}, nil
+}
+
+func validateResolvedChatFile(realPath, realCwd string, wasRelative bool) (chatFileSpec, error) {
+	if !strings.HasPrefix(realPath, "/") || hasControlChars(realPath) || hasDotDotSegment(realPath) {
+		return chatFileSpec{}, errors.New("Resolved file path is invalid.")
+	}
+	cleanReal := path.Clean(realPath)
+	cleanCwd := ""
+	if realCwd != "" {
+		if !strings.HasPrefix(realCwd, "/") || hasControlChars(realCwd) {
+			return chatFileSpec{}, errors.New("Resolved working directory is invalid.")
+		}
+		cleanCwd = path.Clean(realCwd)
+	}
+	if wasRelative {
+		if cleanCwd == "" || !isWithinDir(cleanReal, cleanCwd) {
+			return chatFileSpec{}, errors.New("Symbolic link escapes the agent working directory.")
+		}
+	}
+	mime, maxBytes, isImage, ok := classifyChatFileType(cleanReal)
+	if !ok {
+		return chatFileSpec{}, errors.New("This file type is not supported for preview.")
+	}
+	if err := checkChatFileSafety(cleanReal, cleanCwd, false); err != nil {
+		return chatFileSpec{}, err
+	}
+	return chatFileSpec{
+		reqPath:  cleanReal,
+		cwd:      cleanCwd,
+		mime:     mime,
+		maxBytes: maxBytes,
+		isImage:  isImage,
+	}, nil
+}
+
+func checkChatFileSafety(cleanPath, cleanCwd string, isRelative bool) error {
+	base := path.Base(cleanPath)
+	if isSecretFilename(base) {
+		return errors.New("Sensitive or secret files cannot be previewed.")
+	}
+	if isRelative {
+		if hasDotfileSegment(cleanPath) {
+			return errors.New("Hidden files and dotfiles cannot be previewed.")
+		}
+		return nil
+	}
+	if cleanCwd != "" && isWithinDir(cleanPath, cleanCwd) {
+		rel := strings.TrimPrefix(cleanPath, cleanCwd+"/")
+		if hasDotfileSegment(rel) {
+			return errors.New("Hidden files and dotfiles cannot be previewed.")
+		}
+		return nil
+	}
+	// Absolute path outside the agent's working directory: enforce strict dotfile
+	// and system-directory restrictions while permitting safe owner artifact paths.
+	if hasDotfileSegment(cleanPath) {
+		return errors.New("Hidden files and dotfiles cannot be previewed.")
+	}
+	if isBlockedSystemPath(cleanPath) {
+		return errors.New("System files outside the workspace cannot be previewed.")
+	}
+	return nil
+}
+
+func hasControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDotDotSegment(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDotfileSegment(p string) bool {
+	for seg := range strings.SplitSeq(p, "/") {
+		if len(seg) > 1 && seg[0] == '.' {
+			return true
+		}
+	}
+	return false
+}
+
+func isWithinDir(filePath, dir string) bool {
+	if dir == "/" {
+		return strings.HasPrefix(filePath, "/") && filePath != "/"
+	}
+	return strings.HasPrefix(filePath, dir+"/")
+}
+
+var blockedSystemPrefixes = []string{
+	"/etc",
+	"/proc",
+	"/sys",
+	"/dev",
+	"/boot",
+	"/sbin",
+	"/usr/sbin",
+	"/run",
+	"/var/log",
+	"/var/run",
+	"/var/spool",
+	"/var/lib",
+	"/private/etc",
+	"/private/var/db",
+	"/private/var/log",
+	"/System",
+	"/Library",
+}
+
+func isBlockedSystemPath(cleanPath string) bool {
+	for _, prefix := range blockedSystemPrefixes {
+		if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+var secretExactNames = map[string]bool{
+	"authorized_keys":                     true,
+	"known_hosts":                         true,
+	"netrc":                               true,
+	"_netrc":                              true,
+	"pgpass":                              true,
+	"htpasswd":                            true,
+	"shadow":                              true,
+	"gshadow":                             true,
+	"passwd":                              true,
+	"master.passwd":                       true,
+	"sudoers":                             true,
+	"credentials.json":                    true,
+	"credentials.yaml":                    true,
+	"credentials.yml":                     true,
+	"credentials.toml":                    true,
+	"credentials.ini":                     true,
+	"credentials.txt":                     true,
+	"secrets.json":                        true,
+	"secrets.yaml":                        true,
+	"secrets.yml":                         true,
+	"secrets.toml":                        true,
+	"secrets.ini":                         true,
+	"secrets.txt":                         true,
+	"service-account.json":                true,
+	"service_account.json":                true,
+	"application_default_credentials.json": true,
+	"cookies.txt":                         true,
+	"cookies.json":                        true,
+	"auth.json":                           true,
+}
+
+func isSecretFilename(base string) bool {
+	lower := strings.ToLower(base)
+	if secretExactNames[lower] {
+		return true
+	}
+	for _, prefix := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"} {
+		if lower == prefix || strings.HasPrefix(lower, prefix+".") {
+			return true
+		}
+	}
+	return false
+}
+
+var allowedExtensionlessNames = map[string]bool{
+	"Makefile":      true,
+	"Justfile":      true,
+	"justfile":      true,
+	"Dockerfile":    true,
+	"Containerfile": true,
+	"Procfile":      true,
+	"Gemfile":       true,
+	"Rakefile":      true,
+	"Brewfile":      true,
+	"Vagrantfile":   true,
+	"LICENSE":       true,
+	"README":        true,
+	"CHANGELOG":     true,
+	"AUTHORS":       true,
+	"NOTICE":        true,
+	"COPYING":       true,
+}
+
+var allowedTextExtensions = map[string]string{
+	".md":       "text/markdown",
+	".markdown": "text/markdown",
+	".mdx":      "text/markdown",
+	".html":     "text/html",
+	".htm":      "text/html",
+	".txt":      "text/plain",
+	".log":      "text/plain",
+	".diff":     "text/plain",
+	".patch":    "text/plain",
+	".csv":      "text/csv",
+	".tsv":      "text/tab-separated-values",
+	".json":     "application/json",
+	".jsonc":    "application/json",
+	".jsonl":    "application/json",
+	".yaml":     "text/yaml",
+	".yml":      "text/yaml",
+	".toml":     "application/toml",
+	".xml":      "application/xml",
+	".ini":      "text/plain",
+	".cfg":      "text/plain",
+	".conf":     "text/plain",
+	".sql":      "text/plain",
+	".graphql":  "text/plain",
+	".gql":      "text/plain",
+	".proto":    "text/plain",
+	".css":      "text/css",
+	".scss":     "text/css",
+	".sass":     "text/css",
+	".less":     "text/css",
+	".js":       "text/javascript",
+	".mjs":      "text/javascript",
+	".cjs":      "text/javascript",
+	".jsx":      "text/javascript",
+	".ts":       "text/typescript",
+	".mts":      "text/typescript",
+	".cts":      "text/typescript",
+	".tsx":      "text/typescript",
+	".go":       "text/plain",
+	".rs":       "text/plain",
+	".py":       "text/plain",
+	".rb":       "text/plain",
+	".java":     "text/plain",
+	".kt":       "text/plain",
+	".kts":      "text/plain",
+	".swift":    "text/plain",
+	".c":        "text/plain",
+	".h":        "text/plain",
+	".cc":       "text/plain",
+	".cpp":      "text/plain",
+	".cxx":      "text/plain",
+	".hpp":      "text/plain",
+	".hh":       "text/plain",
+	".cs":       "text/plain",
+	".php":      "text/plain",
+	".lua":      "text/plain",
+	".zig":      "text/plain",
+	".nim":      "text/plain",
+	".ex":       "text/plain",
+	".exs":      "text/plain",
+	".erl":      "text/plain",
+	".hrl":      "text/plain",
+	".hs":       "text/plain",
+	".ml":       "text/plain",
+	".mli":      "text/plain",
+	".r":        "text/plain",
+	".scala":    "text/plain",
+	".clj":      "text/plain",
+	".cljs":     "text/plain",
+	".dart":     "text/plain",
+	".vue":      "text/plain",
+	".svelte":   "text/plain",
+	".astro":    "text/plain",
+	".sh":       "text/plain",
+	".bash":     "text/plain",
+	".zsh":      "text/plain",
+	".fish":     "text/plain",
+	".ps1":      "text/plain",
+	".bat":      "text/plain",
+	".cmd":      "text/plain",
+	".mk":       "text/plain",
+	".cmake":    "text/plain",
+	".tf":       "text/plain",
+	".hcl":      "text/plain",
+	".nix":      "text/plain",
+	".vim":      "text/plain",
+	".el":       "text/plain",
+	".pl":       "text/plain",
+	".pm":       "text/plain",
+	".awk":      "text/plain",
+	".sed":      "text/plain",
+	".tex":      "text/plain",
+	".rst":      "text/plain",
+	".adoc":     "text/plain",
+	".org":      "text/plain",
+}
+
+var allowedImageExtensions = map[string]string{
+	".png":  "image/png",
+	".webp": "image/webp",
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".gif":  "image/gif",
+}
+
+func classifyChatFileType(cleanPath string) (mime string, maxBytes int64, isImage bool, ok bool) {
+	base := path.Base(cleanPath)
+	ext := strings.ToLower(path.Ext(base))
+	if ext == "" {
+		if allowedExtensionlessNames[base] {
+			return "text/plain", maxChatTextFileBytes, false, true
+		}
+		return "", 0, false, false
+	}
+	if imgMime, found := allowedImageExtensions[ext]; found {
+		return imgMime, maxChatImageFileBytes, true, true
+	}
+	if txtMime, found := allowedTextExtensions[ext]; found {
+		return txtMime, maxChatTextFileBytes, false, true
+	}
+	return "", 0, false, false
+}
+
+func validateChatFileContent(data []byte, mime string, isImage bool) error {
+	if !isImage {
+		if bytes.IndexByte(data, 0) >= 0 {
+			return errors.New("Binary files cannot be previewed as text.")
+		}
+		return nil
+	}
+	switch mime {
+	case "image/png":
+		if len(data) < 8 || !bytes.Equal(data[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}) {
+			return errors.New("File content does not match PNG image format.")
+		}
+	case "image/jpeg":
+		if len(data) < 3 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF {
+			return errors.New("File content does not match JPEG image format.")
+		}
+	case "image/gif":
+		if len(data) < 6 || (!bytes.Equal(data[:6], []byte("GIF87a")) && !bytes.Equal(data[:6], []byte("GIF89a"))) {
+			return errors.New("File content does not match GIF image format.")
+		}
+	case "image/webp":
+		if len(data) < 12 || !bytes.Equal(data[:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+			return errors.New("File content does not match WebP image format.")
+		}
+	default:
+		return errors.New("Unsupported image format.")
+	}
+	return nil
+}
+
+func mapChatFileReadError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("Timed out reading the file from the remote host.")
+	case errors.Is(err, context.Canceled):
+		return errors.New("File preview was cancelled.")
+	case errors.Is(err, bridge.ErrFileNotFound):
+		return errors.New("File not found on the remote host.")
+	case errors.Is(err, bridge.ErrFileSymlink):
+		return errors.New("Symbolic links cannot be previewed.")
+	case errors.Is(err, bridge.ErrFileNotRegular):
+		return errors.New("Only regular files can be previewed.")
+	case errors.Is(err, bridge.ErrFileTooLarge):
+		return errors.New("File exceeds the preview size limit.")
+	case errors.Is(err, bridge.ErrFilePermission):
+		return errors.New("Permission denied reading this file on the remote host.")
+	case errors.Is(err, bridge.ErrFileInvalidCwd):
+		return errors.New("Agent working directory is unavailable on the remote host.")
+	case errors.Is(err, bridge.ErrFileInvalidPath):
+		return errors.New("Invalid file path.")
+	default:
+		return fmt.Errorf("Could not read file: %w", err)
+	}
+}

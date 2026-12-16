@@ -13,7 +13,7 @@
    .easeOut(duration: 0.26)); interaction.ts adds .opening for a newly opened agent only. */
 .agent-detail.opening:not([hidden]) { animation: motion-page var(--motion-page-duration) var(--motion-page-ease) both; }
 @keyframes motion-page { from { opacity: 0; transform: translateX(40px); } }
-.terminal-tools, .chat-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--color-hairline); }
+.terminal-tools { display: flex; align-items: center; gap: 8px; padding: 10px 14px; flex-wrap: wrap; border-bottom: 1px solid var(--color-hairline); }
 /* Floating smoked glass header (@themartianapp/glass): single-row with inline mode switcher when
    the detail column has room, gracefully wrapping the mode switcher to a centred second floating
    row when narrow. The agent title remains bare text; controls sit in smoked glass pills. */

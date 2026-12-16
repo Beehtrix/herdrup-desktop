@@ -549,6 +549,17 @@ export interface ChatDismissReply {
   message?: string;
 }
 
+/**
+ * ChatFile is a bounded regular file read from the active agent's SSH host for
+ * explicit owner-initiated preview in the native desktop ChatView sidebar.
+ */
+export interface ChatFile {
+  name: string;
+  mime: string;
+  size: number;
+  dataBase64: string;
+}
+
 /** ChatMenuChoice identifies a snapshot of a message, not a mutable transcript row. */
 export interface ChatMenuChoice {
   id: string;
@@ -2356,6 +2367,15 @@ export const Desk = {
    */
   chatDismissAsk(token: string, askID: string): Promise<ChatDismissReply> {
     return call("Desk.ChatDismissAsk", token, askID);
+  },
+  /**
+   * ChatFile reads one bounded regular file referenced in chat from the active
+   * owner agent's already-established SSH connection. Guests, federated peer
+   * agents, URLs, symlinks, dotfiles, secrets, and unsupported file types are
+   * refused.
+   */
+  chatFile(token: string, filePath: string): Promise<ChatFile> {
+    return call("Desk.ChatFile", token, filePath);
   },
   /** ChatMenu uses an OS menu so transcript polling cannot replace an open menu. */
   chatMenu(id: string, offersMarkdown: boolean): Promise<void> {
