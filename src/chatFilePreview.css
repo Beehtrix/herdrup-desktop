@@ -101,7 +101,7 @@
   border: var(--size-hairline) solid var(--color-hairline);
   border-radius: var(--radius-card);
   color-scheme: light;
-  background: Canvas;
+  background: var(--color-on-accent);
 }
 
 .cfp-html-stage[data-viewport="phone"] .cfp-html-frame {

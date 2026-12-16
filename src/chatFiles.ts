@@ -7,52 +7,27 @@ const MAX_PATH_LEN = 4096;
  *  Excludes web TLDs (.com, .org, .io, .dev, .app, .ai, .co, .net, .me, .gg, .tv)
  *  and common code property/method names (.log, .map, .set, .get, .run, .end, .env). */
 const BARE_EXTENSIONS = new Set([
- // Web & JS/TS
  "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
- "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "astro", "wasm",
- // Docs & text
- "md", "mdx", "markdown", "txt", "rst", "adoc", "tex", "rtf", "pdf", "csv", "tsv",
- // Data & config
- "json", "jsonc", "json5", "yaml", "yml", "toml", "ini", "xml", "plist", "lock",
- // Languages & build
- "rs", "go", "py", "pyi", "rb", "php", "java", "kt", "kts", "scala", "swift",
- "cc", "cpp", "cxx", "hh", "hpp", "hxx", "cs", "fs", "zig", "nim",
- "ex", "exs", "erl", "hs", "ml", "mli", "clj", "cljs", "lua", "jl", "dart", "groovy",
- "sql", "graphql", "gql", "proto", "prisma", "tf", "tfvars", "hcl", "nix",
- "cmake", "gradle", "bazel", "bzl", "diff", "patch",
- // Scripts
- "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
- // Images, media & fonts
- "png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp", "tiff", "tif", "heic", "heif",
- "mp4", "mov", "webm", "mkv", "mp3", "wav", "ogg", "flac", "m4a",
- "woff", "woff2", "ttf", "otf",
+ "html", "htm", "css", "scss", "sass", "less", "vue", "svelte", "astro",
+ "md", "mdx", "markdown", "txt", "rst", "adoc", "tex", "csv", "tsv",
+ "json", "jsonc", "jsonl", "yaml", "yml", "toml", "ini", "xml",
+ "rs", "go", "py", "rb", "php", "java", "kt", "kts", "scala", "swift",
+ "cc", "cpp", "cxx", "hh", "hpp", "cs", "zig", "nim",
+ "ex", "exs", "erl", "hrl", "hs", "ml", "mli", "clj", "cljs", "lua", "dart",
+ "sql", "graphql", "gql", "proto", "tf", "hcl", "nix", "cmake", "diff", "patch",
+ "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd", "png", "jpg", "jpeg", "gif", "webp",
 ]);
 
-/** Extra extensions allowed only when preceded by a directory separator (e.g. src/main.c, logs/app.log). */
-const PATH_ONLY_EXTENSIONS = new Set([
- "c", "h", "m", "mm", "r", "s", "v", "sv", "d",
- "log", "cfg", "conf", "properties", "snap", "wgsl", "glsl", "hlsl", "metal",
- "storyboard", "xib", "xcstrings", "xcconfig", "podspec", "entitlements",
- "mk", "sbt", "cabal", "star", "awk", "sed", "pl", "pm", "vhdl", "thrift", "avsc",
- "org", "map", "bin", "out", "gz", "tgz", "zip", "tar", "xz", "bz2", "zst",
-]);
-
-/** Extensionless filenames accepted even without a directory separator (never common English words). */
+const PATH_ONLY_EXTENSIONS = new Set(["c", "h", "r", "log", "cfg", "conf", "mk", "awk", "sed", "vim", "el", "org"]);
 const BARE_EXTENSIONLESS = new Set([
- "Makefile", "Dockerfile", "Justfile", "Gemfile", "Rakefile", "Vagrantfile", "Procfile", "Brewfile", "CODEOWNERS",
+ "Makefile", "Dockerfile", "Containerfile", "Justfile", "justfile", "Gemfile", "Rakefile", "Vagrantfile", "Procfile", "Brewfile",
 ]);
-
-/** Extensionless filenames accepted when qualified by a directory separator. */
 const PATH_EXTENSIONLESS = new Set([
  ...BARE_EXTENSIONLESS, "README", "LICENSE", "CHANGELOG", "AUTHORS", "NOTICE", "COPYING",
 ]);
 
 /** Well-known framework/product names that look like bare filenames in prose. */
-const BARE_DENYLIST = new Set([
- "node.js", "next.js", "nuxt.js", "vue.js", "react.js", "three.js", "chart.js",
- "express.js", "d3.js", "p5.js", "alpine.js", "solid.js", "ember.js",
- "backbone.js", "reveal.js", "highlight.js", "prism.js", "marked.js", "bun.sh",
-]);
+const PRODUCT_NAME = /^(?:(?:node|next|nuxt|vue|react|three|chart|express|d3|p5|alpine|solid|ember|backbone|reveal|highlight|prism|marked)\.js|bun\.sh)$/i;
 
 /** Web TLDs used to reject domain-prefixed relative paths like example.com/foo.ts. */
 const WEB_TLDS = new Set([
@@ -66,11 +41,11 @@ const SECRET_EXTENSIONS = new Set([
 
 const SECRET_BASENAMES = new Set([
  "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
- "authorized_keys", "known_hosts", "shadow", "passwd", "sudoers", "htpasswd", "netrc", "cookies.txt",
+ "authorized_keys", "known_hosts", "shadow", "passwd", "sudoers", "htpasswd", "netrc",
 ]);
 
 const SECRET_KEY_PREFIXES = ["id_rsa.", "id_ed25519.", "id_ecdsa.", "id_dsa."];
-const SECRET_DATA_RE = /^(?:secrets?|credentials?|tokens?|private[-_]?key|master[-_]?key|service[-_]?account(?:[-_].+)?|api[-_]?keys?)\.(?:json|ya?ml|toml|xml|ini|conf|cfg|txt|env|properties)$/i;
+const SECRET_DATA_RE = /^(?:auth|cookies|secrets?|credentials?|application_default_credentials|tokens?|private[-_]?key|master[-_]?key|service[-_]?account(?:[-_].+)?|api[-_]?keys?)\.(?:json|ya?ml|toml|xml|ini|conf|cfg|txt|env|properties)$/i;
 
 const SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_RE = /^[a-z]:[\\/]/i;
@@ -140,7 +115,7 @@ function isValidFilename(base: string, hasDir: boolean): boolean {
  if (!stem || !/^[A-Za-z0-9_]/.test(stem)) return false;
  if (!hasDir) {
   if (base.includes("@")) return false;
-  if (BARE_DENYLIST.has(base.toLowerCase())) return false;
+  if (PRODUCT_NAME.test(base)) return false;
   return BARE_EXTENSIONS.has(ext);
  }
  return BARE_EXTENSIONS.has(ext) || PATH_ONLY_EXTENSIONS.has(ext);
