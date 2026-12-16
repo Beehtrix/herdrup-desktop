@@ -287,8 +287,9 @@ jobs:
           - { arch: amd64, os: ubuntu-latest, artifact: Linux }
           - { arch: arm64, os: ubuntu-24.04-arm, artifact: Linux-arm64 }
     # A fresh system, so the package's dependencies are what installs the
-    # libraries the app needs.
-    container: ubuntu:24.04
+    # libraries the app needs. Pull the official image through Google's public
+    # mirror to avoid Docker Hub's shared runner pull limit.
+    container: mirror.gcr.io/library/ubuntu:24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
