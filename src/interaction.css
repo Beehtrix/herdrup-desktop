@@ -104,6 +104,9 @@
    and .terminal-last-screen offset against the same --pane-header-inset. */
 .terminal-surface { bottom: calc(118px + var(--footer-height, var(--note-height, 0px))); box-sizing: border-box; padding-top: var(--pane-header-inset, 56px); }
 .terminal-surface.covered { opacity: 0; pointer-events: none; }
+/* The fixed viewport already excludes the resting writer and footer. Only the
+   extra height covers chat; the guest banner moves up by the same amount. */
+.chat-surface { --writer-overlap: max(0px, var(--composer-height, 68px) - 68px - var(--footer-height, 0px)); }
 .chat-surface[hidden] { display: none; }
 .interaction-body > .chat-composer { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; }
 /* Under the composer, muted lines with plain actions: a write that didn't go out (Restore), and in
@@ -158,16 +161,21 @@
    anew, paged or revealed, or resize later (interaction.ts keepChatPlace, #824 review). The
    browser's own anchoring would move it with no app write, which reads as the reader's scroll and
    ends a prompt history Open (interaction.ts readerScrolled, #823). */
-.chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; scroll-padding-top: calc(var(--pane-header-inset, 56px) + 8px); }
+.chat-scroll { flex:1; min-height:0; overflow:auto; overflow-anchor:none; scroll-padding-top: calc(var(--pane-header-inset, 56px) + 8px); scroll-padding-bottom:var(--writer-overlap); }
 .chat-scroll > .chat-transcript { min-height:100%; overflow:visible; }
+/* Grow the content box so the transcript's ResizeObserver follows the last
+   row or keeps the reader's place. Keep the 40px up-arrow clearance stable:
+   showing the arrow in response to a scroll must not move the scroll end. */
+.chat-scroll > .chat-transcript::after { content:""; display:block; height:calc(var(--writer-overlap) + 40px); }
 /* ChatView's bottom viewport fade; the floating header's ::before supplies the soft top scrim. */
-.chat-surface::after { content:""; position:absolute; left:0; right:0; bottom:0; z-index:1; height:48px; pointer-events:none; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
+.chat-surface::after { content:""; position:absolute; left:0; right:0; bottom:var(--writer-overlap); z-index:1; height:48px; pointer-events:none; background:linear-gradient(to bottom,transparent,var(--color-ground-machine)); opacity:1; transition:opacity var(--motion-quick-duration) var(--motion-quick-ease); }
 .chat-surface:not(.away-from-tail)::after { opacity:0; }
 .chat-transcript > :last-child { margin-bottom: 0; }
 /* JumpToLatestButton (JumpToLatestButton.swift:6-27), 16 pt above the bottom of the chat or the
    terminal (ChatView.swift:636-640; HerdrApp.swift:5856-5862). The terminal surface ends above
    the quick-key row, the guest's menu keys and the note line, so the button clears them. */
 .agent-detail .chat-jump-latest, .agent-detail .terminal-jump-latest { position:absolute; z-index:2; left:50%; bottom:16px; transform:translateX(-50%) translateY(8px) scale(0.92); opacity:0; pointer-events:none; display:grid; place-items:center; width:44px; height:44px; padding:0; border-radius:50%; color:var(--color-text); transition:opacity var(--motion-quick-duration) var(--motion-quick-ease), transform var(--motion-pill-duration) var(--motion-pill-ease); }
+.agent-detail .chat-jump-latest { bottom:calc(var(--writer-overlap) + 16px); }
 .agent-detail .chat-jump-latest[data-shown="true"], .agent-detail .terminal-jump-latest[data-shown="true"] { opacity:1; transform:translateX(-50%); pointer-events:auto; }
 .agent-detail .chat-jump-latest[data-shown="true"]:active:not(:disabled), .agent-detail .terminal-jump-latest[data-shown="true"]:active:not(:disabled) { transform:translateX(-50%) scale(0.92); }
 .agent-detail :is(.chat-jump-latest, .terminal-jump-latest).glass[data-glisse-interactive][data-shown="true"]:active:not(:disabled) { transform:translateX(-50%); }
