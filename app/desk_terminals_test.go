@@ -171,3 +171,75 @@ func TestTerminalCreationRejectsClosedScope(t *testing.T) {
 		t.Fatalf("closed scope reached daemon: %+v", state)
 	}
 }
+
+func TestToolTerminalsCoexistWithPrimaryView(t *testing.T) {
+	d, _, _ := creationDesk(t, false)
+	board := d.Board()
+	// Create two real shell panes in the same scope.
+	r1, err := d.CreateTerminal(context.Background(), "create")
+	if err != nil || r1.Phase != "started" || r1.Terminal == nil {
+		t.Fatalf("create 1: %+v %v", r1, err)
+	}
+	d.CloseCreation("create")
+	if err := d.OpenCreation(board.MachineID, board.Session, "create2"); err != nil {
+		t.Fatalf("open creation 2: %v", err)
+	}
+	r2, err := d.CreateTerminal(context.Background(), "create2")
+	if err != nil || r2.Phase != "started" || r2.Terminal == nil {
+		t.Fatalf("create 2: %+v %v", r2, err)
+	}
+	d.CloseCreation("create2")
+
+	// Mount a primary view first (simulating the open agent view).
+	primaryTarget := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: r1.Terminal.PaneID}
+	if _, err := d.OpenTerminalView(primaryTarget, "primary-view"); err != nil {
+		t.Fatalf("open primary: %v", err)
+	}
+
+	// Open two auxiliary tool-terminal views alongside the primary view.
+	t1Target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: r1.Terminal.PaneID}
+	t2Target := AgentTarget{MachineID: board.MachineID, Session: board.Session, PaneID: r2.Terminal.PaneID}
+	toolTok1 := toolTerminalTokenPrefix + "one"
+	toolTok2 := toolTerminalTokenPrefix + "two"
+
+	v1, err := d.OpenTerminalView(t1Target, toolTok1)
+	if err != nil || v1.PaneID != r1.Terminal.PaneID {
+		t.Fatalf("open tool 1: %+v %v", v1, err)
+	}
+	v2, err := d.OpenTerminalView(t2Target, toolTok2)
+	if err != nil || v2.PaneID != r2.Terminal.PaneID {
+		t.Fatalf("open tool 2: %+v %v", v2, err)
+	}
+
+	// Primary view must still be alive and resolvable.
+	if _, err := d.agentView("primary-view"); err != nil {
+		t.Fatalf("primary view was replaced by tool terminals: %v", err)
+	}
+	// Both tool views must resolve through terminalView with their own pane IDs.
+	tv1, err := d.terminalView(toolTok1)
+	if err != nil || tv1.PaneID != r1.Terminal.PaneID {
+		t.Fatalf("terminalView 1: %v %+v", err, tv1)
+	}
+	tv2, err := d.terminalView(toolTok2)
+	if err != nil || tv2.PaneID != r2.Terminal.PaneID {
+		t.Fatalf("terminalView 2: %v %+v", err, tv2)
+	}
+
+	// Closing one tool terminal leaves primary and the other tool terminal intact.
+	d.CloseAgentView(toolTok1)
+	if _, err := d.terminalView(toolTok1); err == nil {
+		t.Fatal("closed tool 1 still resolved")
+	}
+	if _, err := d.terminalView(toolTok2); err != nil {
+		t.Fatalf("closing tool 1 broke tool 2: %v", err)
+	}
+	if _, err := d.agentView("primary-view"); err != nil {
+		t.Fatalf("closing tool 1 broke primary view: %v", err)
+	}
+
+	// Closing primary view cleans up remaining tool terminals.
+	d.CloseAgentView("primary-view")
+	if _, err := d.terminalView(toolTok2); err == nil {
+		t.Fatal("tool 2 survived primary view close")
+	}
+}

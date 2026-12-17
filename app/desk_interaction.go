@@ -121,6 +121,8 @@ type interaction struct {
 	composerScope       string
 	composerScoped      bool
 	recipient           string
+	gramTarget          gramAgentTarget
+	gramAttachments     map[string]bool // guarded by mu; IDs listed for this view only
 	sendMu              sync.Mutex
 	guestShare          guestShareRoute
 	// pageBudget: herdr takes agent.transcript max_bytes (read with the view's link, under d.mu).
@@ -251,6 +253,13 @@ func (d *Desk) OpenAgentView(target AgentTarget, token string) (AgentView, error
 	if agent.Name != nil {
 		v.recipient = strings.TrimSpace(*agent.Name)
 	}
+	v.gramTarget = gramAgentTarget{routingName: v.recipient, pane: agent.PaneID}
+	if agent.MachineID != nil {
+		v.gramTarget.machineID = strings.TrimSpace(*agent.MachineID)
+	}
+	if agent.MachineLabel != nil {
+		v.gramTarget.machineLabel = strings.TrimSpace(*agent.MachineLabel)
+	}
 	if agent.Cwd != nil {
 		v.cwd = *agent.Cwd
 	}
@@ -262,11 +271,42 @@ func (d *Desk) mountInteractionLocked(v *interaction) AgentView {
 	v.composer = d.newPaneComposer(v)
 	old := d.interaction
 	d.interaction = v
+	tools := d.drainToolTerminalsLocked()
+	d.mu.Unlock()
+	if old != nil {
+		old.cancel()
+	}
+	for _, tv := range tools {
+		tv.cancel()
+	}
+	return v.AgentView
+}
+
+// mountToolTerminalLocked registers a Chat Tools shell view alongside d.interaction
+// without cancelling the open agent view, and releases d.mu.
+func (d *Desk) mountToolTerminalLocked(v *interaction) AgentView {
+	if d.toolTerminals == nil {
+		d.toolTerminals = make(map[string]*interaction)
+	}
+	old := d.toolTerminals[v.Token]
+	d.toolTerminals[v.Token] = v
 	d.mu.Unlock()
 	if old != nil {
 		old.cancel()
 	}
 	return v.AgentView
+}
+
+func (d *Desk) drainToolTerminalsLocked() []*interaction {
+	if len(d.toolTerminals) == 0 {
+		return nil
+	}
+	tools := make([]*interaction, 0, len(d.toolTerminals))
+	for tok, tv := range d.toolTerminals {
+		tools = append(tools, tv)
+		delete(d.toolTerminals, tok)
+	}
+	return tools
 }
 
 func (d *Desk) agentView(token string) (*interaction, error) {
@@ -279,17 +319,41 @@ func (d *Desk) agentView(token string) (*interaction, error) {
 	return v, nil
 }
 
+func (d *Desk) terminalView(token string) (*interaction, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v := d.interaction
+	if v == nil || v.Token != token {
+		v = d.toolTerminals[token]
+	}
+	if v == nil || !d.currentLocked(v.at) || v.ctx.Err() != nil {
+		return nil, errors.New("agent view changed; request was not sent")
+	}
+	return v, nil
+}
+
 func (d *Desk) CloseAgentView(token string) {
 	d.mu.Lock()
+	if tv, ok := d.toolTerminals[token]; ok {
+		delete(d.toolTerminals, token)
+		d.mu.Unlock()
+		tv.cancel()
+		return
+	}
 	v := d.interaction
+	var tools []*interaction
 	if v != nil && v.Token == token {
 		d.interaction = nil
+		tools = d.drainToolTerminalsLocked()
 	} else {
 		v = nil
 	}
 	d.mu.Unlock()
 	if v != nil {
 		v.cancel()
+	}
+	for _, tv := range tools {
+		tv.cancel()
 	}
 }
 
@@ -509,7 +573,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 	if streamID == "" || len(streamID) > 128 {
 		return errors.New("invalid terminal identity")
 	}
-	v, err := d.agentView(token)
+	v, err := d.terminalView(token)
 	if err != nil {
 		return err
 	}
@@ -609,7 +673,7 @@ func (d *Desk) StartTerminal(token, streamID string) (retErr error) {
 }
 
 func (d *Desk) StopTerminal(token, streamID string) {
-	v, err := d.agentView(token)
+	v, err := d.terminalView(token)
 	if err != nil {
 		return
 	}
@@ -670,7 +734,7 @@ func (v *interaction) withFencedPaneWrite(ctx context.Context, write func() erro
 }
 
 func (d *Desk) fencedTerminalText(ctx context.Context, token, streamID, text string) error {
-	v, err := d.agentView(token)
+	v, err := d.terminalView(token)
 	if err != nil {
 		return err
 	}
@@ -712,7 +776,7 @@ func (d *Desk) TerminalPressEnter(ctx context.Context, token, streamID string) e
 }
 
 func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) error {
-	v, err := d.agentView(token)
+	v, err := d.terminalView(token)
 	if err != nil {
 		return err
 	}
@@ -740,7 +804,7 @@ func (d *Desk) TerminalInput(ctx context.Context, token, streamID, text string) 
 }
 
 func (d *Desk) TerminalSize(ctx context.Context, token, streamID string, cols, rows int) error {
-	v, err := d.agentView(token)
+	v, err := d.terminalView(token)
 	if err != nil {
 		return err
 	}
@@ -773,7 +837,7 @@ type TerminalHistoryPage struct {
 }
 
 func (d *Desk) TerminalHistory(ctx context.Context, token, cursor string) (TerminalHistoryPage, error) {
-	v, err := d.agentView(token)
+	v, err := d.terminalView(token)
 	if err != nil {
 		return TerminalHistoryPage{}, err
 	}

@@ -731,6 +731,40 @@ export interface GramAgent {
   machine: string;
 }
 
+/** GramAgentFile is one Gram attachment sent by or to the active agent view. */
+export interface GramAgentFile {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  sizeLabel: string;
+  typeLabel: string;
+  createdUnixMs: number;
+  fromAgent: boolean;
+  expired?: boolean;
+  /** PreviewKind is "image", "text" or "none": what a card sample and in-pane preview can draw. */
+  previewKind: string;
+  previewable: boolean;
+  /** Openable reports whether the file may be handed to the system opener (false for programs/scripts). */
+  openable: boolean;
+}
+
+/** GramAgentFileSample is a bounded lazy card preview (image data URL or short text snippet). */
+export interface GramAgentFileSample {
+  /** "image" | "text" | "none" */
+  kind: string;
+  dataUrl?: string;
+  text?: string;
+}
+
+/** GramAgentFilesPage is one cursor-paginated slice of Gram files for an agent view. */
+export interface GramAgentFilesPage {
+  items: GramAgentFile[];
+  nextCursor?: string;
+  hasMore: boolean;
+  unavailable?: string;
+}
+
 /** GramAttachment is a staged file's chip. */
 export interface GramAttachment {
   path: string;
@@ -2569,6 +2603,42 @@ export const Desk = {
    */
   getShareUsageCount(): Promise<boolean> {
     return call("Desk.GetShareUsageCount");
+  },
+  /**
+   * GramAgentFileOpen opens a Gram attachment for the active agent view with the
+   * system opener, reusing the Gram download cache while keeping errors local to
+   * the caller (never mutating Gram's banner). Programs and scripts stay save-only.
+   */
+  gramAgentFileOpen(token: string, messageID: string): Promise<void> {
+    return call("Desk.GramAgentFileOpen", token, messageID);
+  },
+  /**
+   * GramAgentFilePreview loads a bounded previewable Gram attachment for ChatFilePreview
+   * through herdr's gram.get_file_chunk API (never raw remote file paths).
+   */
+  gramAgentFilePreview(token: string, messageID: string): Promise<ChatFile> {
+    return call("Desk.GramAgentFilePreview", token, messageID);
+  },
+  /**
+   * GramAgentFileSample returns a bounded lazy thumbnail or text snippet for a Gram
+   * attachment in the active agent view, without marking anything read or mutating Gram state.
+   */
+  gramAgentFileSample(token: string, messageID: string): Promise<GramAgentFileSample> {
+    return call("Desk.GramAgentFileSample", token, messageID);
+  },
+  /**
+   * GramAgentFileSave saves a Gram attachment for the active agent view where the
+   * save dialog chooses, reusing the Gram download cache and keeping errors local.
+   */
+  gramAgentFileSave(token: string, messageID: string, fallbackName: string): Promise<void> {
+    return call("Desk.GramAgentFileSave", token, messageID, fallbackName);
+  },
+  /**
+   * GramAgentFiles lists Gram file attachments sent by or to the active agent view,
+   * paginating gram.list independently without mutating the Gram inbox or marking read.
+   */
+  gramAgentFiles(token: string, beforeID: string, limit: number): Promise<GramAgentFilesPage> {
+    return call("Desk.GramAgentFiles", token, beforeID, limit);
   },
   /** GramAttachFiles stages native dropped files through the existing uploader. */
   gramAttachFiles(paths: string[]): Promise<string[]> {

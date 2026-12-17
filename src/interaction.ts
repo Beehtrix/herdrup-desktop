@@ -12,7 +12,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./interaction.css";
 import "./promptLog.css";
 import { Desk, events } from "./mygo";
-import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TopicsUpdate } from "./mygo";
+import type { AgentTarget, AgentTopicSuggestionInfo, PromptLogListEntry, AgentView, BoardUpdate, GramAttachment, GuestChat, PaneAction, TerminalEvent, TopicsUpdate } from "./mygo";
 import { voiceTellComposer } from "./voiceCommand";
 import { closeWriter, ComposerEditor, composerEnterSends, composerGlyph, composerLines, SavedPromptsMenu, composerAttachment, composerFileDrop, composerClipboardPaste } from "./composer";
 import { COMPOSER_LINE, COMPOSER_TEXT_PITCH } from "./composerMetrics";
@@ -67,8 +67,9 @@ import arrowCircleDownIcon from "../third_party/phosphor/web/arrow-circle-down.s
 import fileTextIcon from "../third_party/phosphor/web/file-text.svg?url";
 import { appleSymbols, webGuest } from "./platform";
 import { ChatTools } from "./chatTools";
+import { ChatToolTerminals } from "./chatToolTerminals";
 import { linkChatFiles } from "./chatFiles";
-import { sharesAgent } from "./shellModel";
+import { deskOffers, sharesAgent } from "./shellModel";
 import { grantKey } from "./grantKey";
 import { spinner } from "./spinner";
 import { tooltip } from "./tooltip";
@@ -186,7 +187,11 @@ export function initInteraction(detail: HTMLElement, renderSymbol: typeof symbol
  selectionChanged = onSelectionChanged;
  root = el("section", "agent-detail"); root.hidden = true; detail.append(root);
  root.addEventListener("animationend", event => { if (event.target === root) root.classList.remove("opening"); });
- events.terminalChanged.on(e => { if (current?.view?.token === e.token) current.frame(e); });
+ events.terminalChanged.on(e => {
+  if (!current) return;
+  if (current.view?.token === e.token) current.frame(e);
+  else current.handleToolTerminalEvent(e);
+ });
  events.paneAttachments.on(event => {
   if (current?.token !== event.token || current.disposed) return;
   current.applyAttachments(event.files, event.note, event.scope);
@@ -383,6 +388,7 @@ export function fillComposer(target: AgentTarget, text: string, send: boolean): 
  return true;
 }
 export function savedTerminalChanged(target: AgentTarget, label: string | null) {
+ current?.handleSavedToolTerminalChanged(target, label);
  if (!current?.plainTerminal || JSON.stringify(current.target) !== JSON.stringify(target)) return;
  if (label === null) { closeInteraction(); document.getElementById("select")!.hidden = false; return; }
  current.title.textContent = label;
@@ -548,6 +554,7 @@ class Detail {
  column = new ConversationColumn(this.body, () => this.relayout());
  terminalSurface = el("div", "terminal-surface");
  private tools?: ChatTools;
+ private toolTerminals?: ChatToolTerminals;
  private toolsToggle?: HTMLButtonElement;
  private toolsOverlay = false;
  keyRow = el("div", "terminal-key-row");
@@ -1653,6 +1660,7 @@ class Detail {
    this.topics?.refreshLiveness();
   }
   this.lastSentTerminalSize = null;
+  this.syncToolTerminalCapabilities();
   if (!this.resizeRefused) return;
   this.resizeRefused = false;
   this.updateGuestQuestion();
@@ -1665,6 +1673,7 @@ class Detail {
   this.terminalTyping = typing;
   if (!typing) this.clearPendingTerminalInput();
   if (this.terminal) this.terminal.options.disableStdin = !typing;
+  this.syncToolTerminalCapabilities();
   this.updateGuestQuestion();
   this.renderStatus();
  }
@@ -1768,6 +1777,7 @@ class Detail {
  resizeText() {
   this.prediction?.reset();
   if (this.terminal) this.terminal.options.fontSize = textSize("terminal");
+  this.toolTerminals?.applyFontSize(textSize("terminal"));
   this.fitTerminal?.();
   this.promptLayoutDirty = true;
   this.relayout();
@@ -2430,6 +2440,7 @@ class Detail {
  }
  stopSurface() {
   this.tools?.dispose();
+  this.toolTerminals?.dispose(); this.toolTerminals = undefined;
   closeWriter(); this.generation++; this.beginChatNav(); this.promptSeek.cancel();
   clearInterval(this.statusTimer);
   this.dismissChatSheets();
@@ -2467,17 +2478,38 @@ class Detail {
  }
  dispose() { this.disposed = true; this.paneSends.clear(); this.recoveryBaselineExpired = false; this.statusText = ""; this.terminalStatus = ""; this.terminalStatusKind = ""; this.connectionStatus = ""; this.chatError = ""; this.statusSend = null; this.statusEnterMount = null; this.statusRenderedText = null; this.latestPaneSend = null; this.topics?.dispose(); this.stopSurface(); this.stored(this.draft.flush()); this.queuedSend?.cancel(); this.draft.detach(this.draftView); void Desk.closeAgentView(this.token); }
  /** Topics' text follows the chat's size. */
- textSurface(): TextSurface { return this.mode === "terminal" || (this.tools?.docked && this.terminalSurface.contains(document.activeElement)) ? "terminal" : "chat"; }
- private get terminalVisible() { return this.mode === "terminal" || !!this.tools?.docked; }
+ textSurface(): TextSurface {
+  return this.mode === "terminal" || (this.tools?.docked && (this.terminalSurface.contains(document.activeElement) || !!this.toolTerminals?.containsActiveFocus())) ? "terminal" : "chat";
+ }
+ private get terminalVisible() {
+  return this.mode === "terminal" || (!!this.tools?.docked && (!this.toolTerminals || this.toolTerminals.isAgentSelected));
+ }
+ handleToolTerminalEvent(event: TerminalEvent) {
+  this.toolTerminals?.handleTerminalEvent(event);
+ }
+ handleSavedToolTerminalChanged(target: AgentTarget, label: string | null) {
+  this.toolTerminals?.onSavedTerminalChanged(target, label);
+ }
+ private toolTerminalCapabilities() {
+  // A federated pane belongs to another daemon, not this connection's shell registry.
+  const canList = !this.plainTerminal && !!this.view && !this.view.guest && !this.view.paneID.includes("/")
+   && this.terminalTyping && deskOffers("savedTerminals", "openTerminalView");
+  const canCreate = canList && deskOffers("openCreation", "createTerminal", "closeCreation");
+  return { canType: this.terminalTyping, canList, canCreate };
+ }
+ private syncToolTerminalCapabilities() {
+  this.toolTerminals?.setCapabilities(this.toolTerminalCapabilities());
+ }
  private placeTerminal() {
   const visible = this.terminalVisible;
   this.terminalSurface.inert = !visible;
   this.terminalSurface.setAttribute("aria-hidden", String(!visible));
   this.terminalSurface.classList.toggle("covered", !visible);
   if (!this.mounted) return;
-  if (this.tools?.docked) {
-   if (this.terminalSurface.parentElement !== this.tools.terminal) {
-    this.tools.terminal.append(this.terminalSurface);
+  if (this.tools?.docked && this.toolTerminals) {
+   const targetSlot = this.toolTerminals.agentSlot;
+   if (visible && this.terminalSurface.parentElement !== targetSlot) {
+    targetSlot.append(this.terminalSurface);
     if (!this.terminalOpened) void this.ensureTerminal(this.generation);
     else this.focusTerminal();
    }
@@ -2495,11 +2527,25 @@ class Detail {
  }
  private chatTools() {
   if (this.tools) return this.tools;
+  const caps = this.toolTerminalCapabilities();
+  const toolTerminals = this.toolTerminals = new ChatToolTerminals({
+   target: this.target,
+   agentPaneID: this.view?.paneID ?? this.target.paneID,
+   agentTitle: this.view!.heading,
+   canType: caps.canType,
+   canList: caps.canList,
+   canCreate: caps.canCreate,
+   reconnectAgent: () => { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); },
+   expandAgent: () => void this.chooseMode("terminal"),
+   onActiveChange: () => { this.placeTerminal(); this.renderStatus(); this.relayout(); },
+   onOpenExternalURL: uri => { void Desk.openExternalURL(uri).catch(e => { this.setStatus(errorText(e)); }); },
+  });
   const tools = this.tools = new ChatTools({
    changed: () => {
     const open = !tools.element.hidden;
     if (open && this.sidebar) void this.setSidebar(false);
     this.toolsToggle!.setAttribute("aria-expanded", String(open));
+    toolTerminals.setVisible(tools.docked);
     this.placeTerminal();
     this.syncToolsOverlay();
     this.renderStatus();
@@ -2516,15 +2562,14 @@ class Detail {
     this.input.focus();
    },
    earlier: async () => {
+    const before = this.oldestCursor;
     const outcome = await this.loadEarlier(this.generation);
-    if (outcome === "none" && this.olderLoad === "failed") throw new Error("Couldn’t load earlier messages");
+    return outcome === "loaded" && before !== this.oldestCursor;
    },
-   expandTerminal: () => void this.chooseMode("terminal"),
-   reconnect: () => { this.streamReconnectAttempts = 0; void this.reconnectTerminal(); },
-  }, this.view!.heading);
-  root.append(tools.element);
+   terminalView: toolTerminals,
+  }, this.view!, root);
   this.modeResize?.observe(tools.element);
-  tools.update(this.entries, this.ownerOriginMarked, this.paging);
+  tools.update(this.entries, this.paging);
   return tools;
  }
  // A saved terminal's view from an older desk carries no list (#531): null is none.
@@ -3416,6 +3461,7 @@ class Detail {
   if (chatAvailable && !view.guest && !webGuest && !this.plainTerminal) {
    const toggle = this.toolsToggle = button("", () => this.chatTools().toggle());
    toggle.className = "tools-toggle icon-button icon-button-round glass glass-control glass-pill";
+   toggle.setAttribute("data-glass-lens", "");
    toggle.setAttribute("aria-label", "Chat tools"); toggle.setAttribute("aria-expanded", "false");
    tooltip(toggle, "Chat tools");
    toggle.append(el("span", "tool-icon ti-sidebar"));
@@ -3514,7 +3560,7 @@ class Detail {
    // mergeTranscript drops re-sent older history a live page lists (liveEntries), so the send
    // checks below read the merged entries: an old prompt with the same words is not the send.
    this.entries = live.entries; this.chat = page; this.chatFailed = false; this.chatInitialRetrying = false;
-   this.tools?.update(this.entries, this.ownerOriginMarked, this.paging);
+   this.tools?.update(this.entries, this.paging);
    if (this.hasOwnerDetails()) this.coldCiBudget.observe(this.coldCiIds(), { countFollowUp: pollFollowUp });
    this.chatLandedPoll = poll;
    if (refusal && this.answerProblem === refusal) this.answerProblem = null;
@@ -3803,7 +3849,7 @@ class Detail {
    const beforeRows = this.drawFrom !== null ? this.chatRows() : [];
    // A Refresh pressed meanwhile still owes its newest page: the cursor goes on unusable.
    this.entries = merged; this.setPaging(page.before, this.chatRestart);
-   this.tools?.update(this.entries, this.ownerOriginMarked, this.paging);
+   this.tools?.update(this.entries, this.paging);
    this.syncDrawnAnchorAfterPrepend(beforeRows);
    const scope = this.chatMemoryScope();
    commitChatWrite(this.chatWriteTokens[scope], { page: this.chat!, entries: this.entries, oldestCursor: this.oldestCursor });

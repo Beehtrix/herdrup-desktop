@@ -299,16 +299,17 @@ type Desk struct {
 	state       ConnState
 	board       *BoardUpdate
 	// peers are the federation peers of board's agents.
-	peers       []engine.PeerSummary
-	cancel      context.CancelFunc
-	link        *link   // the current connection; nil when disconnected
-	retiring    []*link // links detached outside Disconnect whose work is still draining
-	interaction *interaction
-	settings    *settingsSession
-	creation    *creationSession
-	terminals   *terminalStore
-	updates     map[string]*serverUpdate
-	appUpdates  *appUpdates // the app's own updates (desk_updates_app.go)
+	peers         []engine.PeerSummary
+	cancel        context.CancelFunc
+	link          *link   // the current connection; nil when disconnected
+	retiring      []*link // links detached outside Disconnect whose work is still draining
+	interaction   *interaction
+	toolTerminals map[string]*interaction
+	settings      *settingsSession
+	creation      *creationSession
+	terminals     *terminalStore
+	updates       map[string]*serverUpdate
+	appUpdates    *appUpdates // the app's own updates (desk_updates_app.go)
 	// onBoard observes boards for the CI smoke capture.
 	onBoard func(BoardUpdate)
 	// presence takes the agents needing you to the tray and notifications
