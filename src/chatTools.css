@@ -4,8 +4,16 @@
 .tools-divider:is(:hover, :focus-visible)::after, .sidebar-resizing .tools-divider::after { opacity: 1; }
 .chat-tools[hidden] + .tools-divider { display: none; }
 @media (pointer:coarse) { .tools-divider { right: calc(var(--tools-width) - 11px); width: 22px; } }
-.agent-detail:has(> .chat-tools:not([hidden])) > .interaction-body { margin-right: var(--tools-width); }
-.agent-detail:has(> .chat-tools:not([hidden])) > .interaction-toolbar { right: var(--tools-width); }
+/* Animate the fraction revealed, not the saved width. A drag, keyboard resize or
+   window resize still tracks the divider exactly, including mid-transition. */
+@property --tools-reveal { syntax: "<number>"; inherits: false; initial-value: 0; }
+.agent-detail:has(> .chat-tools:not([hidden])) > :is(.interaction-body, .interaction-toolbar) { --tools-reveal: 1; }
+.agent-detail:has(> .chat-tools) > .interaction-body { margin-right: calc(var(--tools-width) * var(--tools-reveal)); }
+.agent-detail:has(> .chat-tools) > .interaction-toolbar { right: calc(var(--tools-width) * var(--tools-reveal)); }
+@media (prefers-reduced-motion: no-preference) {
+ .agent-detail:has(> .chat-tools) > .interaction-body { transition: margin-left var(--motion-sidebar-duration) var(--motion-sidebar-ease), --tools-reveal var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
+ .agent-detail:has(> .chat-tools) > .interaction-toolbar { transition: padding-left var(--motion-sidebar-duration) var(--motion-sidebar-ease), --tools-reveal var(--motion-sidebar-duration) var(--motion-sidebar-ease); }
+}
 .agent-detail .interaction-toolbar > .tools-toggle { pointer-events: auto; width: var(--size-top-bar-row); height: var(--size-top-bar-row); flex: none; }
 .agent-detail .tools-toggle[aria-expanded="true"] { background: var(--color-highlight); color: var(--color-text); }
 .tools-toggle .tool-icon { transform: scaleX(-1); }
@@ -13,6 +21,24 @@
 .agent-detail .chat-file-link:hover { text-decoration-color: currentColor; }
 .chat-tools { position: absolute; z-index: 7; inset: 8px 8px 8px auto; width: calc(var(--tools-width) - 8px); display: flex; flex-direction: column; min-height: 0; box-sizing: border-box; border-radius: 20px; overflow: hidden; background: var(--color-surface); border: 1px solid var(--color-hairline); color: var(--color-text); font: 400 14px/1.45 var(--font-app); container: tools / inline-size; }
 .chat-tools[hidden], .tool-pane[hidden], .interaction-toolbar > .tools-toggle[hidden] { display: none; }
+/* Keep the outgoing panel painted but inert until the slide finishes. No timer
+   or delayed unmount: reversing the toggle reverses the current transition. */
+.chat-tools, .tools-divider {
+ transition: transform var(--motion-sidebar-duration) var(--motion-sidebar-ease), display var(--motion-sidebar-duration) allow-discrete;
+}
+.chat-tools[hidden], .chat-tools[hidden] + .tools-divider { transform: translateX(var(--tools-travel)); pointer-events: none; }
+.chat-tools { --tools-travel: calc(100% + 8px); }
+.tools-divider { --tools-travel: var(--tools-width); }
+@starting-style {
+ .chat-tools:not([hidden]), .chat-tools:not([hidden]) + .tools-divider { transform: translateX(var(--tools-travel)); }
+}
+@media (prefers-reduced-motion: reduce) {
+ .chat-tools { transition: opacity 120ms ease-out, display 120ms allow-discrete; }
+ .chat-tools[hidden] { transform: none; opacity: 0; }
+ @starting-style { .chat-tools:not([hidden]) { transform: none; opacity: 0; } }
+ .tools-divider { transition: none; }
+}
+.holds-still .agent-detail:has(> .chat-tools) > :is(.chat-tools, .tools-divider, .interaction-body, .interaction-toolbar) { transition: none; }
 .tool-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .tool-tabs, .tool-strip, .tool-heading, .tool-footer, .tool-segments { display: flex; align-items: center; gap: var(--space-stack-small); }
 .tool-tabs { padding: var(--space-stack-large); gap: var(--space-stack-medium); }
@@ -79,8 +105,9 @@
 }
 @container agent-detail (max-width: 839px) {
  .tools-divider { display: none; }
- .agent-detail:has(> .chat-tools:not([hidden])) > .interaction-body { margin-right: 0; }
- .agent-detail:has(> .chat-tools:not([hidden])) > .interaction-toolbar { right: 0; }
+ /* Remain full width throughout dismissal, even after the hidden attribute flips. */
+ .agent-detail:has(> .chat-tools) > .interaction-body { margin-right: 0; }
+ .agent-detail:has(> .chat-tools) > .interaction-toolbar { right: 0; }
  .chat-tools { --tools-overlay: 1; width: auto; left: 8px; }
 }
 @container agent-detail (max-width: 680px) {

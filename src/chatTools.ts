@@ -111,11 +111,13 @@ export class ChatTools {
  close() {
   if (this.element.hidden) return;
   this.files.hide(); this.prompts.hide();
+  this.element.inert = true;
   this.element.hidden = true;
   this.actions.changed();
  }
  private open(tab: Tab) {
   this.tab = tab;
+  this.element.inert = false;
   this.element.hidden = false;
   for (const choice of this.header.querySelectorAll<HTMLButtonElement>("[data-tool]")) choice.setAttribute("aria-pressed", String(choice.dataset.tool === tab));
   for (const name of Object.keys(tabs) as Tab[]) this.panels[name].hidden = tab !== name;
