@@ -42,10 +42,27 @@
 .tool-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .tool-tabs, .tool-strip, .tool-heading, .tool-footer, .tool-segments { display: flex; align-items: center; gap: var(--space-stack-small); }
 .tool-tabs { padding: var(--space-stack-large); gap: var(--space-stack-medium); }
-.tool-segments { flex: 1; min-width: 0; gap: 0; padding: var(--space-stack-tight); border-radius: 999px; }
+/* One sliding pill, as in Agents / Gram / Settings. In the compact icon layout
+   only the active tab gets additional width for its label. */
+.tool-segments {
+ position: relative; flex: 1; min-width: 0; gap: 0; padding: var(--space-stack-tight); border-radius: 999px;
+ --label-room: 0px;
+ --tab-step: calc((100% - 2 * var(--space-stack-tight) - var(--label-room)) / 4);
+}
+.tool-segments:has([data-tool="terminal"][aria-pressed="true"]) { --tab-index: 1; }
+.tool-segments:has([data-tool="prompts"][aria-pressed="true"]) { --tab-index: 2; }
+.tool-segments:has([data-tool="files"][aria-pressed="true"]) { --tab-index: 3; }
+.tool-selection {
+ position: absolute; pointer-events: none; inset-block: var(--space-stack-tight); border-radius: inherit;
+ left: calc(var(--space-stack-tight) + var(--tab-index, 0) * var(--tab-step));
+ width: calc(var(--tab-step) + var(--label-room)); background: var(--color-highlight);
+ transition: left var(--motion-tab-duration) var(--motion-tab-ease);
+}
+.holds-still .tool-selection { transition: none; }
 .agent-detail .chat-tools button.tool-action { display: inline-flex; gap: var(--space-stack-small); align-items: center; justify-content: center; padding: 7px 10px; border-radius: 999px; font: 500 13px var(--font-app); white-space: nowrap; cursor: pointer; }
-.agent-detail .tool-segments button.tool-action { flex: 1; height: var(--size-control); padding: 0 7px; color: var(--color-text-dim); border: 0; background: transparent; }
-.agent-detail .tool-segments button.tool-action:is(:hover, [aria-pressed="true"]) { background: var(--color-highlight); color: var(--color-text); }
+.agent-detail .tool-segments button.tool-action { position: relative; box-sizing: content-box; flex: 1 1 0; min-width: 0; height: var(--size-control); padding: 0 7px; color: var(--color-text-dim); border: 0; background: transparent; transition: color var(--motion-tab-duration) var(--motion-tab-ease); }
+.agent-detail .tool-segments button.tool-action[aria-pressed="true"] { flex-basis: var(--label-room); color: var(--color-text); }
+.agent-detail .tool-segments button.tool-action:hover { color: var(--color-text); }
 .agent-detail .tool-tabs > button.tool-action, .agent-detail .tool-prompt > button.tool-action { width: var(--size-control); height: var(--size-control); flex: none; padding: 0; }
 .agent-detail .chat-tools button.tool-action:disabled { opacity: .4; cursor: default; }
 .tool-icon { display: inline-block; flex: none; width: 16px; height: 16px; background: currentColor; mask: var(--ti) center / contain no-repeat; }
@@ -100,6 +117,7 @@
  .tool-tabs [data-tool] .tool-icon { display: none; }
 }
 @container tools (max-width: 335px) {
+ .tool-segments { --label-room: 64px; }
  .tool-tabs [data-tool] .tool-icon { display: inline-block; }
  .tool-tabs [data-tool]:not([aria-pressed="true"]) .tool-label { display: none; }
 }

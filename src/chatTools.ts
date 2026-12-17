@@ -68,6 +68,7 @@ export class ChatTools {
   this.element.append(this.header);
   const group = part("div", "tool-segments glass glass-pill");
   group.setAttribute("data-glass-lens", "");
+  group.append(part("span", "tool-selection"));
   this.header.append(group);
   for (const tab of Object.keys(tabs) as Tab[]) {
    const b = action(tabs[tab], () => this.open(tab), tab);
