@@ -5,12 +5,14 @@ import { TURN_START_KINDS, type Entry } from "./interactionModel";
 export interface ToolPrompt { id: string; text: string; time: number; reply?: string }
 
 /** Keep the exact reusable text, not the clock popover's clipped single-line excerpt. */
-export function toolPrompts(entries: readonly Entry[], ownerMarked: boolean): ToolPrompt[] {
+export function toolPrompts(entries: readonly Entry[]): ToolPrompt[] {
  const prompts: ToolPrompt[] = [];
  let current: ToolPrompt | undefined;
  for (const entry of entries) {
   if (TURN_START_KINDS.has(entry.kind) || entry.kind === "turn_end") current = undefined;
-  if (isMine(entry, ownerMarked)) {
+  // History includes unmarked prompts typed at the terminal as well as app
+  // sends. Only the jump-to-my-last-send shortcut requires an explicit mark.
+  if (isMine(entry, false)) {
    const raw = entry.text ?? "";
    const text = parseAttachmentPrompt(raw)?.caption ?? raw;
    if (!text.trim()) continue;
@@ -22,7 +24,8 @@ export function toolPrompts(entries: readonly Entry[], ownerMarked: boolean): To
 }
 
 export interface PreviewFile { name: string; mime: string; size: number; dataBase64: string }
-export interface Snapshot { path: string; file: PreviewFile; opened: number }
+export interface AttachmentSource { key: string; name: string; load(): Promise<PreviewFile> }
+export interface Snapshot { path: string; file: PreviewFile; opened: number; attachment?: AttachmentSource }
 
 /** A version is a read, not a mention. Never persist file contents or pretend a past
  *  mention can retrieve historical bytes from the current filesystem. */
@@ -43,10 +46,10 @@ export class PreviewHistory {
   this.trail = this.trail.slice(Math.max(0, this.position - 30), this.position + 1);
   this.position = this.trail.push(snapshot) - 1;
  }
- record(path: string, file: PreviewFile) {
+ record(path: string, file: PreviewFile, attachment?: AttachmentSource) {
   const latest = this.latest(path);
   if (latest && latest.file.dataBase64 === file.dataBase64) return this.visit(latest);
-  const snapshot = { path, file, opened: Date.now() };
+  const snapshot = { path, file, opened: Date.now(), attachment };
   this.versions.unshift(snapshot);
   this.visit(snapshot);
   let bytes = 0;

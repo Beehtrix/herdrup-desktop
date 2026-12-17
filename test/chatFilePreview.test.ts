@@ -38,8 +38,8 @@ test("reuse keeps multiline text, not attachment instructions or another author'
  const text = `Keep the lines\n  ${"x".repeat(240)}`;
  const prompt = { kind: "user", id: "me", text: paneAttachmentPrompt(text, [{ name: "card.png", messageID: "gram-1", isImage: true }]), ts_ms: 100, origin: "mine" };
  const reply = { kind: "reply", id: "answer", text: "Here", ts_ms: 101 };
- expect(toolPrompts([prompt, reply, { ...prompt, id: "guest", author: "guest" }, { ...prompt, id: "bot", origin: "other" }], true))
+ expect(toolPrompts([prompt, reply, { ...prompt, id: "guest", author: "guest" }, { ...prompt, id: "bot", origin: "other" }]))
   .toEqual([{ id: "me", time: 100, text, reply: "answer" }]);
- expect(toolPrompts([prompt, { ...prompt, id: "other", origin: undefined }, reply], true))
-  .toEqual([{ id: "me", time: 100, text }]);
+ expect(toolPrompts([prompt, { ...prompt, id: "typed", origin: undefined }, reply]))
+  .toEqual([{ id: "typed", time: 100, text, reply: "answer" }, { id: "me", time: 100, text }]);
 });

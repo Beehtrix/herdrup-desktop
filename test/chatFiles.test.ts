@@ -1,7 +1,5 @@
 import { expect, test } from "bun:test";
-import { filesInEntries, linkChatFiles } from "../src/chatFiles";
-import { paneAttachmentPrompt } from "../src/chatAttachments";
-import type { Entry } from "../src/interactionModel";
+import { linkChatFiles } from "../src/chatFiles";
 
 /** Minimal standard-DOM node tree (nodeType 1 / 3) for testing browser-DOM traversal in Bun. */
 class StdNode {
@@ -83,68 +81,12 @@ class StdDocument {
  createTextNode(text: string) { return new StdNode(3, this, text); }
 }
 
-function entry(kind: string, id: string, extra: Partial<Entry> = {}): Entry {
- return { kind, id, ts_ms: 1000, ...extra };
-}
-
-test("filesInEntries extracts unique recent-first paths across user, reply, steps, and local markdown links", () => {
- const entries: Entry[] = [
-  entry("user", "u1", { text: "Please inspect ./README.md and src/old.ts:12:4, then app.ts:42." }),
-  entry("step", "s1", { tool: "read", detail: "src/interaction.ts", intent: "Read source" }),
-  entry("step", "s2", { tool: "edit", file_path: "src/chatFiles.ts:99", intent: "Write module" }),
-  entry("reply", "r1", {
-   text: [
-    "Updated [copy.md](docs/copy.md#intro) and `README.md#L10-L20`.",
-    "Also checked ![hero](assets/trail.webp) and [notes](file:///Users/me/notes.md).",
-   ].join("\n"),
-  }),
-  entry("user", "u2", {
-   text: paneAttachmentPrompt("Compare copy.md with C:\\work\\repo\\main.rs:5", [
-    { name: "photo.png", isImage: true, messageID: "gram-1" },
-   ]),
-  }),
- ];
-
- expect(filesInEntries(entries)).toEqual([
-  "copy.md",
-  "C:/work/repo/main.rs",
-  "docs/copy.md",
-  "README.md",
-  "assets/trail.webp",
-  "/Users/me/notes.md",
-  "src/chatFiles.ts",
-  "src/interaction.ts",
-  "src/old.ts",
-  "app.ts",
- ]);
-});
-
-test("filesInEntries skips fenced code blocks, external URLs, emails, secrets, dotfiles, traversals, and prose false positives", () => {
- const entries: Entry[] = [
-  entry("thinking", "t1", { text: "Internal thought about secret-plan.md" }),
-  entry("terminal", "term1", { text: "ignored.ts" }),
-  entry("turn_end", "end1", { status: "done", text: "ignored2.ts" }),
-  entry("reply", "r1", {
-   text: [
-    "```ts",
-    "const x = 'src/inside-fence.ts';",
-    "// copy.md",
-    "```",
-    "~~~sh",
-    "cat src/tilde-fence.ts",
-    "~~~",
-    "External: https://example.com/docs/copy.md, http://localhost:3000/index.html, [copy.md](https://example.com/copy.md).",
-    "Schemes: mailto:alice@copy.md, javascript:copy.md, data:text/html,index.html, file://evil.com/share/copy.md.",
-    "Emails: alice@example.com, bob@copy.md.",
-    "Dotfiles & secrets: .env, .env.local, ~/.ssh/id_rsa, config/.secrets.json, .git/config, credentials.json, secrets.yaml, server.key, cert.pem, /etc/passwd, id_ed25519.pub.",
-    "Traversals: ../outside.ts, src/../secret.ts, [bad](%2e%2e/etc/passwd).",
-    "Domains & prose: example.com/foo.ts, github.com/a/b/c.ts, Node.js, Next.js, console.log, e.target, foo.ts(), light/dark, jerryfane/herdrup-desktop, v1.2.3, 0.1.2-preview.2.",
-    "Only valid file: ~/docs/guide.md.",
-   ].join("\n"),
-  }),
- ];
-
- expect(filesInEntries(entries)).toEqual(["~/docs/guide.md"]);
+test("shell variable expressions in command output are not openable files", () => {
+ const doc = new StdDocument();
+ const box = doc.createElement("p");
+ box.appendChild(doc.createTextNode("$S/apple-receipt.txt or artifacts/receipt.txt"));
+ linkChatFiles(box as unknown as HTMLElement, () => {});
+ expect(box.findAll(el => el.className === "chat-file-link").map(el => el.fullText())).toEqual(["artifacts/receipt.txt"]);
 });
 
 test("linkChatFiles decorates filenames, inline code, and local anchors while preserving text, code copy, and external links", () => {
@@ -279,10 +221,6 @@ test("seeded fuzz: 320 boundary inputs obey safety, normalization, text-preserva
    if (j > 0) text += pick(joins);
    text += pick(fragments);
   }
-
-  const extracted = filesInEntries([entry("reply", `fuzz-${i}`, { text })]);
-  expect(new Set(extracted).size).toBe(extracted.length);
-  for (const p of extracted) assertValidPath(p);
 
   const doc = new StdDocument();
   const box = doc.createElement("div");

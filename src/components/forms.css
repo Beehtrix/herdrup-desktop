@@ -3,6 +3,13 @@
    keyboard ring is focus.css's, a text field shows its focus with a violet edge instead. */
 
 /* ---- Text input: one look for every single-line field and textarea ---- */
+/* WebKit otherwise paints a warm system placeholder in unstyled fields. */
+:where(input, textarea)::placeholder {
+  color: var(--color-text-faint);
+  -webkit-text-fill-color: currentColor;
+  font: inherit;
+  opacity: 1;
+}
 .text-input {
   box-sizing: border-box;
   display: block;

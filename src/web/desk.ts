@@ -520,9 +520,11 @@ export function createGuestDesk(env: DeskEnv) {
  const retryMs = env.topicsRetryMs?.length ? env.topicsRetryMs : TOPICS_RETRY_MS;
  /** Desk.state() with no link open. */
  const idle = (): ConnState => ({ phase: "idle", message: "", machine: "", herdr: "", live: false });
+ const TOOL_TERMINAL_TOKEN_PREFIX = "tool-terminal:";
  let board: BoardUpdate | null = null;
  let active: Active | null = null;
  let mounted: MountedView | null = null;
+ const toolTerminals = new Map<string, MountedView>();
  let accepting = Promise.resolve();
  /** connectOwner while it reads the key: cancelled by a newer one, a disconnect or its session's end. */
  let ownerPending: AbortController | null = null;
@@ -696,6 +698,18 @@ export function createGuestDesk(env: DeskEnv) {
   return mounted!;
  }
 
+ function terminalViewOf(token: string): MountedView {
+  if (mounted?.token === token) {
+   agentView(token);
+   return mounted;
+  }
+  const v = toolTerminals.get(token);
+  if (!v || active !== v.active || v.life.signal.aborted) {
+   throw new Error("agent view changed; request was not sent");
+  }
+  return v;
+ }
+
  /** A request bound to the view's life and the caller's. */
  function within(v: MountedView, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([v.life.signal, signal]) : v.life.signal;
@@ -831,7 +845,15 @@ export function createGuestDesk(env: DeskEnv) {
   })().finally(() => { t.reading = null; });
  }
 
+ function clearToolTerminals() {
+  for (const tv of toolTerminals.values()) {
+   tv.life.abort(new Error("agent view changed; request was not sent"));
+  }
+  toolTerminals.clear();
+ }
+
  function unmount() {
+  clearToolTerminals();
   const v = mounted;
   if (!v) return;
   mounted = null;
@@ -1332,11 +1354,27 @@ export function createGuestDesk(env: DeskEnv) {
    const saved = findTerminal(l.owner.hostID, target.paneID);
    const view: AgentView = { token, paneID: saved.paneID, name: saved.label, harness: "", heading: saved.label, group: "terminal", status: "Terminal",
     guest: true, guestGram: false, askForm: false, topicSessions: [], plainTerminal: true };
+   if (token.startsWith(TOOL_TERMINAL_TOKEN_PREFIX)) {
+    const prev = toolTerminals.get(token);
+    if (prev) prev.life.abort(new Error("agent view changed; request was not sent"));
+    const life = new AbortController();
+    const v: MountedView = { token, paneID: view.paneID, signal: life.signal, active: l, view, shareDetails: { agentName: saved.label, machineLabel: linkShareLabel(l) }, life, sending: false, terminal: null,
+     topics: { last: { token, topics: [], offered: false, loaded: false, suggestions: [], suggestionsServed: false, requestedMs: 0 }, reading: null, again: false, shown: false, inbox: false, settled: false, retries: 0, next: null, nextAt: 0, asOf: 0 } };
+    l.life.signal.addEventListener("abort", () => { toolTerminals.delete(token); life.abort(); }, { once: true });
+    toolTerminals.set(token, v);
+    return view;
+   }
    mountView(l, view, { agentName: saved.label, machineLabel: linkShareLabel(l) }, "");
    return view;
   },
 
   async closeAgentView(token: string): Promise<void> {
+   const tv = toolTerminals.get(token);
+   if (tv) {
+    toolTerminals.delete(token);
+    tv.life.abort(new Error("agent view changed; request was not sent"));
+    return;
+   }
    if (mounted?.token === token) unmount();
   },
 
@@ -1789,7 +1827,7 @@ export function createGuestDesk(env: DeskEnv) {
 
   async startTerminal(token: string, streamID: string): Promise<void> {
    if (streamID === "" || streamID.length > 128) throw new Error("invalid terminal identity");
-   const v = viewOf(token);
+   const v = terminalViewOf(token);
    if (v.terminal) {
     if (v.terminal.id === streamID) return;
     throw new Error("another terminal surface is already open");
@@ -1871,8 +1909,8 @@ export function createGuestDesk(env: DeskEnv) {
   },
 
   async stopTerminal(token: string, streamID: string): Promise<void> {
-   const v = mounted;
-   if (!v || v.token !== token || v.terminal?.id !== streamID) return;
+   const v = mounted?.token === token ? mounted : toolTerminals.get(token);
+   if (!v || v.terminal?.id !== streamID) return;
    v.terminal.life.abort();
    v.terminal = null;
   },
@@ -1881,7 +1919,7 @@ export function createGuestDesk(env: DeskEnv) {
    *  the 256 KiB UTF-8 byte boundary while an earlier send is in flight (0ms delay when idle) and
    *  never permanently bricks the terminal surface on a transient relay 429/backoff or network error. */
   async terminalInput(token: string, streamID: string, text: string): Promise<void> {
-   const v = viewOf(token);
+   const v = terminalViewOf(token);
    const textBytes = utf8Encoder.encode(text).length;
    if (textBytes > MAX_TERMINAL_INPUT_BYTES) throw new Error("paste exceeds 256 KiB; paste smaller sections");
    const target = viewTarget(v);
@@ -1955,7 +1993,7 @@ export function createGuestDesk(env: DeskEnv) {
   },
 
   async terminalSize(token: string, streamID: string, cols: number, rows: number): Promise<void> {
-   const v = viewOf(token);
+   const v = terminalViewOf(token);
    if (cols < 2 || cols > 1000 || rows < 1 || rows > 500) throw new Error("invalid terminal size");
    const terminal = v.terminal?.id === streamID ? v.terminal : null;
    if (!terminal) throw new Error("terminal surface changed");
@@ -1963,7 +2001,7 @@ export function createGuestDesk(env: DeskEnv) {
   },
 
   async terminalHistory(token: string, cursor: string): Promise<TerminalHistoryPage> {
-   const v = viewOf(token);
+   const v = terminalViewOf(token);
    const target = viewTarget(v);
    try {
     const page = await v.active.client.call("pane.history", { pane_id: target, cursor }, "pane_history", "pane_history", within(v));

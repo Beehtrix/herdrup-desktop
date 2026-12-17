@@ -77,6 +77,8 @@ func (d *Desk) CreateTerminal(ctx context.Context, token string) (TerminalCreati
 	return TerminalCreationResult{Phase: "started", Terminal: &saved}, nil
 }
 
+const toolTerminalTokenPrefix = "tool-terminal:"
+
 func (d *Desk) OpenTerminalView(target AgentTarget, token string) (AgentView, error) {
 	if token == "" || len(token) > 128 {
 		return AgentView{}, errors.New("invalid view token")
@@ -97,6 +99,9 @@ func (d *Desk) OpenTerminalView(target AgentTarget, token string) (AgentView, er
 	ctx, cancel := context.WithCancel(at.link.lifetime())
 	// TopicSessions is a list, never null: the page reads its length (#531).
 	v := &interaction{AgentView: AgentView{Token: token, PaneID: saved.PaneID, Name: saved.Label, Heading: saved.Label, Group: "terminal", Status: "Terminal", PlainTerminal: true, TopicSessions: []TopicSession{}}, at: at, ctx: ctx, cancel: cancel, client: client}
+	if strings.HasPrefix(token, toolTerminalTokenPrefix) {
+		return d.mountToolTerminalLocked(v), nil
+	}
 	return d.mountInteractionLocked(v), nil
 }
 
@@ -166,10 +171,20 @@ func (d *Desk) forgetTerminal(target AgentTarget, at boardSession) error {
 		return err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
+	var canceled []*interaction
 	if v := d.interaction; v != nil && v.PlainTerminal && v.PaneID == target.PaneID && v.at == at {
-		v.cancel()
+		canceled = append(canceled, v)
 		d.interaction = nil
+	}
+	for tok, v := range d.toolTerminals {
+		if v.PaneID == target.PaneID && v.at == at {
+			canceled = append(canceled, v)
+			delete(d.toolTerminals, tok)
+		}
+	}
+	d.mu.Unlock()
+	for _, v := range canceled {
+		v.cancel()
 	}
 	return nil
 }

@@ -1,0 +1,794 @@
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import terminalTheme from "../third_party/herdrup/terminal-theme.json";
+import { Desk, type AgentTarget, type SavedTerminal, type TerminalEvent } from "./mygo";
+import { bytes, MAX_TERMINAL_INPUT_BYTES, TerminalSequence } from "./interactionModel";
+import { errorText } from "./errors";
+import { HISTORY_ROWS } from "./terminalHistory";
+import { terminalFontFamily } from "./terminalFont";
+import { textSize } from "./textSize";
+import "./chatToolTerminals.css";
+
+export const TOOL_TERMINAL_TOKEN_PREFIX = "tool-terminal:";
+
+const AGENT_KEY = "__agent__";
+const STREAM_RECONNECT_WINDOW_MS = 30_000;
+const STREAM_RECONNECT_DELAYS_MS = [0, 500, 1_000, 2_000, 4_000] as const;
+const utf8Encoder = new TextEncoder();
+
+export interface ChatToolTerminalsCapabilities {
+ canType: boolean;
+ canList: boolean;
+ canCreate: boolean;
+}
+
+export interface ChatToolTerminalsOptions {
+ target: AgentTarget;
+ agentPaneID: string;
+ agentTitle: string;
+ canType: boolean;
+ canList: boolean;
+ canCreate: boolean;
+ reconnectAgent(): void;
+ expandAgent(): void;
+ onActiveChange(): void;
+ onOpenExternalURL?(uri: string): void;
+}
+
+type ShellStreamState = "idle" | "opening" | "ready" | "reconnectScheduled" | "disconnected";
+
+interface ShellRuntime {
+ readonly paneID: string;
+ readonly slot: HTMLElement;
+ readonly canvas: HTMLElement;
+ viewToken: string;
+ viewOpen: boolean;
+ streamID: string;
+ state: ShellStreamState;
+ openingPromise: Promise<void> | null;
+ term: Terminal | null;
+ fit: FitAddon | null;
+ resize: ResizeObserver | null;
+ resizeTimer: ReturnType<typeof setTimeout> | undefined;
+ reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+ reconnectAttempts: number;
+ reconnectAt: number;
+ sequence: TerminalSequence;
+ lastSentSize: { streamID: string; cols: number; rows: number } | null;
+ writeChain: Promise<void>;
+ statusText: string;
+ statusIsError: boolean;
+ disposed: boolean;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string) {
+ const node = document.createElement(tag);
+ if (cls) node.className = cls;
+ if (text !== undefined) node.textContent = text;
+ return node;
+}
+
+function normSession(session: string) {
+ return session === "default" ? "" : session;
+}
+
+/** Manages the Chat Tools Terminal tab: the primary agent terminal alongside
+ *  zero or more real shared shell panes on the same machine & session.
+ *  Shell panes are never destroyed on tab switch, panel close, or view dispose. */
+export class ChatToolTerminals {
+ readonly element = el("div", "chat-tool-terminals");
+ readonly agentSlot = el("div", "ctt-slot tool-terminal");
+
+ private readonly tabsBar = el("div", "ctt-tabs-bar");
+ private readonly tablist = el("div", "ctt-tablist");
+ private readonly addButton = el("button", "ctt-add");
+ private readonly metaBar = el("div", "ctt-meta");
+ private readonly paneIDPill = el("div", "ctt-pane-id");
+ private readonly paneIDCode = el("code");
+ private readonly copyButton = el("button", "ctt-copy");
+ private readonly copyIcon = el("span", "tool-icon ti-copy ctt-icon-sm");
+ private readonly copyLabel = el("span", "", "Copy");
+ private readonly copyLive = el("span", "ctt-sr-only");
+ private readonly reconnectButton = el("button", "tool-action");
+ private readonly expandButton = el("button", "tool-action");
+ private readonly noticeBar = el("div", "ctt-notice");
+ private readonly noticeText = el("span", "ctt-notice-text");
+ private readonly noticeRetry = el("button", "ctt-notice-action", "Retry");
+ private readonly noticeDismiss = el("button", "ctt-notice-action", "Dismiss");
+ private readonly stage = el("div", "ctt-stage");
+
+ private shells: SavedTerminal[] = [];
+ private readonly runtimes = new Map<string, ShellRuntime>();
+ private selectedKey = AGENT_KEY;
+ private visible = false;
+ private creating = false;
+ private disposed = false;
+ private listSeq = 0;
+ private copyTimer: ReturnType<typeof setTimeout> | undefined;
+ private globalNotice: { text: string; isError: boolean; canRetry?: () => void } | null = null;
+ private caps: ChatToolTerminalsCapabilities;
+
+ constructor(private readonly options: ChatToolTerminalsOptions) {
+  this.caps = {
+   canType: options.canType,
+   canList: options.canList,
+   canCreate: options.canCreate,
+  };
+
+  this.tablist.setAttribute("role", "tablist");
+  this.tablist.setAttribute("aria-label", "Terminals");
+  this.tablist.addEventListener("keydown", e => this.handleTablistKeydown(e));
+
+  this.addButton.type = "button";
+  this.addButton.title = "New shell terminal";
+  this.addButton.setAttribute("aria-label", "New shell terminal");
+  this.addButton.append(el("span", "tool-icon ti-plus ctt-icon-sm"));
+  this.addButton.onclick = () => void this.createShell();
+  this.tabsBar.append(this.tablist, this.addButton);
+
+  this.copyButton.type = "button";
+  this.copyButton.setAttribute("aria-label", "Copy pane ID");
+  this.copyButton.title = "Copy pane ID";
+  this.copyButton.append(this.copyIcon, this.copyLabel);
+  this.copyButton.onclick = () => void this.copyActivePaneID();
+  this.copyLive.setAttribute("aria-live", "polite");
+  this.paneIDPill.append(el("span", "ctt-pane-id-label", "Pane"), this.paneIDCode, this.copyButton, this.copyLive);
+
+  this.reconnectButton.type = "button";
+  this.reconnectButton.title = "Reconnect terminal";
+  this.reconnectButton.setAttribute("aria-label", "Reconnect terminal");
+  this.reconnectButton.append(el("span", "tool-icon ti-reload ctt-icon-sm"));
+  this.reconnectButton.onclick = () => this.reconnectActive();
+
+  this.expandButton.type = "button";
+  this.expandButton.append(el("span", "tool-icon ti-expand ctt-icon-sm"), el("span", "tool-label", "Full terminal"));
+  this.expandButton.onclick = () => this.options.expandAgent();
+
+  const metaActions = el("div", "ctt-meta-actions");
+  metaActions.append(this.reconnectButton, this.expandButton);
+  this.metaBar.append(this.paneIDPill, metaActions);
+
+  this.noticeBar.hidden = true;
+  this.noticeRetry.type = "button";
+  this.noticeRetry.hidden = true;
+  this.noticeDismiss.type = "button";
+  this.noticeDismiss.setAttribute("aria-label", "Dismiss message");
+  this.noticeDismiss.onclick = () => this.clearNotice();
+  this.noticeBar.append(this.noticeText, this.noticeRetry, this.noticeDismiss);
+
+  this.agentSlot.setAttribute("role", "tabpanel");
+  this.agentSlot.dataset.paneId = options.agentPaneID;
+  this.stage.append(this.agentSlot);
+
+  this.element.append(this.tabsBar, this.metaBar, this.noticeBar, this.stage);
+  this.syncCapabilitiesUI();
+  this.renderTabs();
+  this.syncSelectionUI();
+ }
+
+ get isAgentSelected(): boolean {
+  return this.selectedKey === AGENT_KEY;
+ }
+
+ get activePaneID(): string {
+  return this.isAgentSelected ? this.options.agentPaneID : this.selectedKey;
+ }
+
+ containsActiveFocus(): boolean {
+  if (!this.visible || this.isAgentSelected) return false;
+  const runtime = this.runtimes.get(this.selectedKey);
+  return !!runtime && !!document.activeElement && runtime.slot.contains(document.activeElement);
+ }
+
+ setVisible(visible: boolean) {
+  if (this.disposed) return;
+  const changed = this.visible !== visible;
+  this.visible = visible;
+  this.syncSlotInteractivity();
+  if (visible) {
+   if (changed && this.caps.canList) void this.refreshSavedTerminals();
+   if (!this.isAgentSelected) {
+    const runtime = this.runtimes.get(this.selectedKey);
+    if (runtime) {
+     this.fitShell(runtime);
+     if (runtime.state === "ready") runtime.term?.focus();
+    } else {
+     void this.ensureShellMounted(this.selectedKey);
+    }
+   }
+  }
+ }
+
+ setCapabilities(next: ChatToolTerminalsCapabilities) {
+  if (this.disposed) return;
+  const wasList = this.caps.canList;
+  this.caps = { ...next };
+  for (const runtime of this.runtimes.values()) {
+   if (runtime.term) runtime.term.options.disableStdin = !next.canType;
+  }
+  if (!next.canList) {
+   this.teardownAllShellRuntimes();
+   this.shells = [];
+   const wasShell = !this.isAgentSelected;
+   this.selectedKey = AGENT_KEY;
+   this.globalNotice = null;
+   this.syncCapabilitiesUI();
+   this.renderTabs();
+   this.syncSelectionUI();
+   if (wasShell) this.options.onActiveChange();
+   return;
+  }
+  this.syncCapabilitiesUI();
+  if (!wasList && this.visible) void this.refreshSavedTerminals();
+ }
+
+ applyFontSize(size: number) {
+  for (const runtime of this.runtimes.values()) {
+   if (runtime.term) runtime.term.options.fontSize = size;
+  }
+  if (this.visible && !this.isAgentSelected) {
+   const active = this.runtimes.get(this.selectedKey);
+   if (active) this.fitShell(active);
+  }
+ }
+
+ onSavedTerminalChanged(target: AgentTarget, label: string | null) {
+  if (this.disposed) return;
+  if (target.machineID !== this.options.target.machineID || normSession(target.session) !== normSession(this.options.target.session)) return;
+  if (label === null) {
+   this.shells = this.shells.filter(s => s.paneID !== target.paneID);
+   this.teardownShellRuntime(target.paneID);
+   if (this.selectedKey === target.paneID) {
+    this.selectedKey = AGENT_KEY;
+    this.renderTabs();
+    this.syncSelectionUI();
+    this.options.onActiveChange();
+   } else {
+    this.renderTabs();
+   }
+   return;
+  }
+  let updated = false;
+  this.shells = this.shells.map(s => {
+   if (s.paneID !== target.paneID) return s;
+   updated = true;
+   return { ...s, label };
+  });
+  if (updated) this.renderTabs();
+ }
+
+ async refreshSavedTerminals(): Promise<void> {
+  if (this.disposed || !this.caps.canList) return;
+  const seq = ++this.listSeq;
+  try {
+   const saved = await Desk.savedTerminals(this.options.target.machineID, this.options.target.session);
+   if (this.disposed || seq !== this.listSeq || !this.caps.canList) return;
+   const seen = new Set<string>();
+   this.shells = saved.filter(entry => {
+    if (!entry.paneID || entry.paneID === this.options.agentPaneID || seen.has(entry.paneID)) return false;
+    seen.add(entry.paneID);
+    return true;
+   });
+   if (!this.isAgentSelected && !this.shells.some(s => s.paneID === this.selectedKey)) {
+    this.teardownShellRuntime(this.selectedKey);
+    this.selectedKey = AGENT_KEY;
+    this.renderTabs();
+    this.syncSelectionUI();
+    this.options.onActiveChange();
+    return;
+   }
+   this.renderTabs();
+   this.syncSelectionUI();
+  } catch (error) {
+   if (this.disposed || seq !== this.listSeq) return;
+   this.showGlobalNotice(`Couldn't load terminals: ${errorText(error)}`, true, () => void this.refreshSavedTerminals());
+  }
+ }
+
+ async createShell(): Promise<void> {
+  if (this.disposed || this.creating || !this.caps.canCreate) return;
+  this.creating = true;
+  this.globalNotice = null;
+  this.syncCapabilitiesUI();
+  this.renderNotice();
+
+  const token = crypto.randomUUID();
+  let opened = false;
+  try {
+   await Desk.openCreation(this.options.target.machineID, this.options.target.session, token);
+   opened = true;
+   if (this.disposed) return;
+   const result = await Desk.createTerminal(token);
+   if (this.disposed) return;
+   if (result.phase !== "started" || !result.terminal) {
+    this.showGlobalNotice(result.message || "Could not create a new terminal.", true, result.phase === "failed" ? () => void this.createShell() : undefined);
+    return;
+   }
+   const created = result.terminal;
+   if (!this.shells.some(s => s.paneID === created.paneID)) {
+    this.shells = [...this.shells, created];
+   }
+   this.selectTab(created.paneID);
+  } catch (error) {
+   if (!this.disposed) {
+    this.showGlobalNotice(`Could not create terminal: ${errorText(error)}`, true, () => void this.createShell());
+   }
+  } finally {
+   if (opened) void Desk.closeCreation(token).catch(() => undefined);
+   this.creating = false;
+   if (!this.disposed) this.syncCapabilitiesUI();
+  }
+ }
+
+ selectTab(key: string) {
+  if (this.disposed) return;
+  if (key !== AGENT_KEY && !this.shells.some(s => s.paneID === key)) return;
+  const changed = this.selectedKey !== key;
+  this.selectedKey = key;
+  this.globalNotice = null;
+  this.renderTabs();
+  this.syncSelectionUI();
+  if (!this.isAgentSelected) {
+   const existing = this.runtimes.get(key);
+   if (existing) {
+    this.fitShell(existing);
+    if (this.visible && existing.state === "ready") existing.term?.focus();
+   } else {
+    void this.ensureShellMounted(key);
+   }
+  }
+  if (changed) this.options.onActiveChange();
+ }
+
+ reconnectActive() {
+  if (this.disposed) return;
+  if (this.isAgentSelected) {
+   this.options.reconnectAgent();
+   return;
+  }
+  const runtime = this.runtimes.get(this.selectedKey);
+  if (!runtime) {
+   void this.ensureShellMounted(this.selectedKey);
+   return;
+  }
+  runtime.reconnectAttempts = 0;
+  void this.reconnectShell(runtime);
+ }
+
+ handleTerminalEvent(event: TerminalEvent) {
+  if (this.disposed) return;
+  const runtime = this.findRuntimeByToken(event.token);
+  if (!runtime || runtime.disposed) return;
+  if (event.streamID !== runtime.streamID) return;
+
+  if (event.inputError) {
+   this.setShellStatus(runtime, `Terminal input failed: ${event.inputError}`, true);
+   return;
+  }
+  if (runtime.state !== "opening" && runtime.state !== "ready") return;
+
+  if (event.error && event.reconnect) {
+   const now = Date.now();
+   if (now - runtime.reconnectAt > STREAM_RECONNECT_WINDOW_MS) runtime.reconnectAttempts = 0;
+   if (runtime.reconnectAttempts < STREAM_RECONNECT_DELAYS_MS.length) {
+    const delay = STREAM_RECONNECT_DELAYS_MS[runtime.reconnectAttempts]!;
+    runtime.reconnectAttempts++;
+    runtime.reconnectAt = now;
+    this.setShellStatus(runtime, "Reconnecting terminal…", false);
+    if (delay === 0) {
+     void this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true });
+    } else {
+     runtime.state = "reconnectScheduled";
+     clearTimeout(runtime.reconnectTimer);
+     const timer = setTimeout(() => {
+      if (this.disposed || runtime.disposed || runtime.state !== "reconnectScheduled" || runtime.reconnectTimer !== timer) return;
+      void this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true });
+     }, delay);
+     runtime.reconnectTimer = timer;
+    }
+    return;
+   }
+  }
+
+  if (event.error) {
+   runtime.state = "disconnected";
+   this.setShellStatus(runtime, `Terminal disconnected: ${event.error}`, true);
+   return;
+  }
+
+  const f = event.frame;
+  if (!f || !runtime.term) return;
+  if (!runtime.sequence.accept(f)) {
+   runtime.state = "disconnected";
+   this.setShellStatus(runtime, "Terminal stream changed. Reconnect to obtain a fresh screen.", true);
+   return;
+  }
+  if (f.frame === "ping") return;
+  try {
+   if (f.frame === "reset") {
+    runtime.term.reset();
+    if (f.cols && f.rows) runtime.term.resize(f.cols, f.rows);
+    if (f.history_b64) runtime.term.write(bytes(f.history_b64));
+    const data = bytes(f.data_b64);
+    if (data.length) runtime.term.write(data);
+   } else if (f.frame === "data") {
+    const data = bytes(f.data_b64);
+    if (data.length) runtime.term.write(data);
+   } else if (f.frame === "resize" && f.cols && f.rows) {
+    runtime.term.resize(f.cols, f.rows);
+   } else if (f.frame === "exited") {
+    runtime.state = "disconnected";
+    this.setShellStatus(runtime, "Pane exited.", true);
+   }
+  } catch (error) {
+   runtime.state = "disconnected";
+   this.setShellStatus(runtime, `Invalid terminal frame: ${errorText(error)}`, true);
+  }
+ }
+
+ dispose() {
+  if (this.disposed) return;
+  this.disposed = true;
+  clearTimeout(this.copyTimer);
+  this.teardownAllShellRuntimes();
+ }
+
+ private findRuntimeByToken(token: string): ShellRuntime | undefined {
+  for (const runtime of this.runtimes.values()) {
+   if (runtime.viewToken === token) return runtime;
+  }
+  return undefined;
+ }
+
+ private async ensureShellMounted(paneID: string): Promise<void> {
+  if (this.disposed || !this.caps.canList) return;
+  let runtime = this.runtimes.get(paneID);
+  if (runtime) {
+   if (runtime.state === "opening" && runtime.openingPromise) return runtime.openingPromise;
+   if (runtime.state === "ready") return;
+   if (runtime.viewOpen) {
+    await this.beginShellStream(runtime, { stopPrevious: false, reconnecting: false });
+    return;
+   }
+  } else {
+   const slot = el("div", "ctt-slot tool-terminal");
+   slot.setAttribute("role", "tabpanel");
+   slot.dataset.paneId = paneID;
+   const canvas = el("div", "ctt-shell-canvas");
+   slot.append(canvas);
+   this.stage.append(slot);
+   runtime = {
+    paneID,
+    slot,
+    canvas,
+    viewToken: `${TOOL_TERMINAL_TOKEN_PREFIX}${crypto.randomUUID()}`,
+    viewOpen: false,
+    streamID: "",
+    state: "idle",
+    openingPromise: null,
+    term: null,
+    fit: null,
+    resize: null,
+    resizeTimer: undefined,
+    reconnectTimer: undefined,
+    reconnectAttempts: 0,
+    reconnectAt: 0,
+    sequence: new TerminalSequence(),
+    lastSentSize: null,
+    writeChain: Promise.resolve(),
+    statusText: "",
+    statusIsError: false,
+    disposed: false,
+   };
+   this.runtimes.set(paneID, runtime);
+   this.syncSlotInteractivity();
+  }
+
+  this.setShellStatus(runtime, "Connecting terminal…", false);
+  const target: AgentTarget = {
+   machineID: this.options.target.machineID,
+   session: normSession(this.options.target.session),
+   paneID,
+  };
+  try {
+   await Desk.openTerminalView(target, runtime.viewToken);
+   if (this.disposed || runtime.disposed) {
+    void Desk.closeAgentView(runtime.viewToken).catch(() => undefined);
+    return;
+   }
+   runtime.viewOpen = true;
+   this.mountShellXterm(runtime);
+   await this.beginShellStream(runtime, { stopPrevious: false, reconnecting: false });
+  } catch (error) {
+   if (this.disposed || runtime.disposed) return;
+   runtime.state = "disconnected";
+   this.setShellStatus(runtime, `Couldn't open terminal: ${errorText(error)}`, true);
+  }
+ }
+
+ private mountShellXterm(runtime: ShellRuntime) {
+  if (runtime.term || runtime.disposed) return;
+  const styles = typeof getComputedStyle === "function" ? getComputedStyle(document.documentElement) : null;
+  const fontFamily = terminalFontFamily(styles?.getPropertyValue("--font-machine") ?? "");
+  const term = new Terminal({
+   fontFamily,
+   fontSize: textSize("terminal"),
+   scrollback: HISTORY_ROWS,
+   allowProposedApi: true,
+   theme: terminalTheme,
+   disableStdin: !this.caps.canType,
+  });
+  const fit = new FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new WebLinksAddon((_event, uri) => {
+   if (this.options.onOpenExternalURL) this.options.onOpenExternalURL(uri);
+   else void Desk.openExternalURL(uri).catch(() => undefined);
+  }));
+  term.open(runtime.canvas);
+  term.onData(text => this.enqueueShellInput(runtime, text));
+  runtime.term = term;
+  runtime.fit = fit;
+  if (typeof ResizeObserver !== "undefined") {
+   const observer = new ResizeObserver(() => {
+    clearTimeout(runtime.resizeTimer);
+    runtime.resizeTimer = setTimeout(() => this.fitShell(runtime), 120);
+   });
+   observer.observe(runtime.canvas);
+   runtime.resize = observer;
+  }
+ }
+
+ private enqueueShellInput(runtime: ShellRuntime, text: string) {
+  // Never send input to an inactive, hidden, read-only, or non-ready pane.
+  if (this.disposed || runtime.disposed || !this.visible || !this.caps.canType) return;
+  if (this.selectedKey !== runtime.paneID) return;
+  if (runtime.state !== "ready" || !runtime.streamID || !text) return;
+  if (utf8Encoder.encode(text).length > MAX_TERMINAL_INPUT_BYTES) {
+   this.setShellStatus(runtime, "Paste exceeds 256 KiB; paste smaller sections.", true);
+   return;
+  }
+  const boundToken = runtime.viewToken;
+  const boundStreamID = runtime.streamID;
+  runtime.writeChain = runtime.writeChain.then(async () => {
+   if (this.disposed || runtime.disposed || runtime.viewToken !== boundToken || runtime.streamID !== boundStreamID || runtime.state !== "ready") return;
+   try {
+    await Desk.terminalInput(boundToken, boundStreamID, text);
+   } catch (error) {
+    if (this.disposed || runtime.disposed || runtime.streamID !== boundStreamID) return;
+    this.setShellStatus(runtime, `Terminal input failed: ${errorText(error)}`, true);
+   }
+  });
+ }
+
+ private fitShell(runtime: ShellRuntime) {
+  if (this.disposed || runtime.disposed || !this.visible || this.selectedKey !== runtime.paneID) return;
+  if (runtime.state !== "ready" || !runtime.term || !runtime.fit || !runtime.streamID) return;
+  if (!runtime.canvas.clientWidth) return;
+  runtime.fit.fit();
+  const cols = runtime.term.cols;
+  const rows = runtime.term.rows;
+  if (cols < 2 || rows < 1) return;
+  const prev = runtime.lastSentSize;
+  if (prev && prev.streamID === runtime.streamID && prev.cols === cols && prev.rows === rows) return;
+  const sent = { streamID: runtime.streamID, cols, rows };
+  runtime.lastSentSize = sent;
+  const boundToken = runtime.viewToken;
+  void Desk.terminalSize(boundToken, sent.streamID, cols, rows).catch(error => {
+   if (runtime.lastSentSize === sent) runtime.lastSentSize = null;
+   if (this.disposed || runtime.disposed || runtime.streamID !== sent.streamID) return;
+   this.setShellStatus(runtime, `Resize: ${errorText(error)}`, true);
+  });
+ }
+
+ private async reconnectShell(runtime: ShellRuntime): Promise<void> {
+  if (this.disposed || runtime.disposed) return;
+  if (!runtime.viewOpen) {
+   await this.ensureShellMounted(runtime.paneID);
+   return;
+  }
+  if (runtime.state === "opening" && runtime.openingPromise) return runtime.openingPromise;
+  await this.beginShellStream(runtime, { stopPrevious: true, reconnecting: true });
+ }
+
+ private beginShellStream(runtime: ShellRuntime, opts: { stopPrevious: boolean; reconnecting: boolean }): Promise<void> {
+  clearTimeout(runtime.reconnectTimer);
+  runtime.reconnectTimer = undefined;
+  const oldStreamID = opts.stopPrevious ? runtime.streamID : "";
+  const streamID = crypto.randomUUID();
+  runtime.streamID = streamID;
+  runtime.state = "opening";
+  runtime.lastSentSize = null;
+  runtime.sequence = new TerminalSequence();
+  if (opts.reconnecting) this.setShellStatus(runtime, "Reconnecting terminal…", false);
+
+  const run = (async () => {
+   try {
+    if (oldStreamID) {
+     await Desk.stopTerminal(runtime.viewToken, oldStreamID).catch(() => undefined);
+     if (this.disposed || runtime.disposed || runtime.streamID !== streamID) return;
+    }
+    await Desk.startTerminal(runtime.viewToken, streamID);
+    if (this.disposed || runtime.disposed || runtime.streamID !== streamID) return;
+    runtime.state = "ready";
+    this.setShellStatus(runtime, "", false);
+    this.fitShell(runtime);
+    if (this.visible && this.selectedKey === runtime.paneID) runtime.term?.focus();
+   } catch (error) {
+    if (this.disposed || runtime.disposed || runtime.streamID !== streamID) return;
+    runtime.state = "disconnected";
+    this.setShellStatus(runtime, `Terminal disconnected: ${errorText(error)}`, true);
+   }
+  })().finally(() => {
+   if (runtime.openingPromise === run) runtime.openingPromise = null;
+  });
+  runtime.openingPromise = run;
+  return run;
+ }
+
+ private teardownShellRuntime(paneID: string) {
+  const runtime = this.runtimes.get(paneID);
+  if (!runtime) return;
+  this.runtimes.delete(paneID);
+  runtime.disposed = true;
+  clearTimeout(runtime.resizeTimer);
+  clearTimeout(runtime.reconnectTimer);
+  runtime.resize?.disconnect();
+  runtime.resize = null;
+  runtime.term?.dispose();
+  runtime.term = null;
+  runtime.fit = null;
+  runtime.slot.remove();
+  // Release local view/stream only; NEVER destroy the remote shell pane.
+  if (runtime.viewOpen) {
+   runtime.viewOpen = false;
+   void Desk.closeAgentView(runtime.viewToken).catch(() => undefined);
+  }
+ }
+
+ private teardownAllShellRuntimes() {
+  for (const paneID of [...this.runtimes.keys()]) {
+   this.teardownShellRuntime(paneID);
+  }
+ }
+
+ private syncCapabilitiesUI() {
+  this.addButton.hidden = !this.caps.canCreate;
+  this.addButton.disabled = this.creating || !this.caps.canCreate;
+  this.addButton.setAttribute("aria-busy", String(this.creating));
+ }
+
+ private renderTabs() {
+  const nodes: HTMLElement[] = [];
+  const entries: { key: string; label: string; paneID: string }[] = [
+   { key: AGENT_KEY, label: this.options.agentTitle || "Agent", paneID: this.options.agentPaneID },
+   ...this.shells.map(s => ({ key: s.paneID, label: s.label || s.paneID, paneID: s.paneID })),
+  ];
+  for (const entry of entries) {
+   const selected = this.selectedKey === entry.key;
+   const tab = el("button", "ctt-tab");
+   tab.type = "button";
+   tab.setAttribute("role", "tab");
+   tab.setAttribute("aria-selected", String(selected));
+   tab.tabIndex = selected ? 0 : -1;
+   tab.dataset.terminalKey = entry.key;
+   tab.title = `${entry.label} (${entry.paneID})`;
+   tab.append(el("span", "tool-icon ti-terminal ctt-icon-sm"), el("span", "ctt-tab-label", entry.label));
+   tab.onclick = () => this.selectTab(entry.key);
+   nodes.push(tab);
+  }
+  this.tablist.replaceChildren(...nodes);
+ }
+
+ private handleTablistKeydown(event: KeyboardEvent) {
+  const tabs = [...this.tablist.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+  if (tabs.length < 2) return;
+  const currentIndex = tabs.findIndex(t => t.dataset.terminalKey === this.selectedKey);
+  if (currentIndex < 0) return;
+  let nextIndex = -1;
+  if (event.key === "ArrowRight") nextIndex = (currentIndex + 1) % tabs.length;
+  else if (event.key === "ArrowLeft") nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+  else if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = tabs.length - 1;
+  if (nextIndex < 0) return;
+  event.preventDefault();
+  const nextTab = tabs[nextIndex]!;
+  this.selectTab(nextTab.dataset.terminalKey!);
+  this.tablist.querySelector<HTMLButtonElement>(`[data-terminal-key="${CSS.escape(this.selectedKey)}"]`)?.focus();
+ }
+
+ private syncSelectionUI() {
+  const paneID = this.activePaneID;
+  this.paneIDCode.textContent = paneID;
+  this.paneIDCode.title = paneID;
+  this.paneIDPill.hidden = !paneID;
+  this.expandButton.hidden = !this.isAgentSelected;
+  this.syncSlotInteractivity();
+  this.renderNotice();
+ }
+
+ private syncSlotInteractivity() {
+  const agentActive = this.visible && this.isAgentSelected;
+  this.agentSlot.hidden = !this.isAgentSelected;
+  this.agentSlot.inert = !agentActive;
+  this.agentSlot.setAttribute("aria-hidden", String(!agentActive));
+
+  for (const runtime of this.runtimes.values()) {
+   const isSelected = this.selectedKey === runtime.paneID;
+   const isInteractive = this.visible && isSelected;
+   runtime.slot.hidden = !isSelected;
+   runtime.slot.inert = !isInteractive;
+   runtime.slot.setAttribute("aria-hidden", String(!isInteractive));
+  }
+ }
+
+ private setShellStatus(runtime: ShellRuntime, text: string, isError: boolean) {
+  runtime.statusText = text;
+  runtime.statusIsError = isError;
+  if (this.selectedKey === runtime.paneID) this.renderNotice();
+ }
+
+ private showGlobalNotice(text: string, isError: boolean, canRetry?: () => void) {
+  this.globalNotice = { text, isError, canRetry };
+  this.renderNotice();
+ }
+
+ private clearNotice() {
+  if (this.globalNotice) {
+   this.globalNotice = null;
+  } else if (!this.isAgentSelected) {
+   const runtime = this.runtimes.get(this.selectedKey);
+   if (runtime) { runtime.statusText = ""; runtime.statusIsError = false; }
+  }
+  this.renderNotice();
+ }
+
+ private renderNotice() {
+  if (this.globalNotice) {
+   this.noticeBar.hidden = false;
+   this.noticeBar.setAttribute("role", this.globalNotice.isError ? "alert" : "status");
+   this.noticeText.textContent = this.globalNotice.text;
+   this.noticeRetry.hidden = !this.globalNotice.canRetry;
+   this.noticeRetry.onclick = this.globalNotice.canRetry ?? null;
+   this.noticeDismiss.hidden = false;
+   return;
+  }
+  if (!this.isAgentSelected) {
+   const runtime = this.runtimes.get(this.selectedKey);
+   if (runtime?.statusText) {
+    this.noticeBar.hidden = false;
+    this.noticeBar.setAttribute("role", runtime.statusIsError ? "alert" : "status");
+    this.noticeText.textContent = runtime.statusText;
+    const canRetry = runtime.statusIsError && runtime.state === "disconnected";
+    this.noticeRetry.hidden = !canRetry;
+    this.noticeRetry.onclick = canRetry ? () => this.reconnectActive() : null;
+    this.noticeDismiss.hidden = !runtime.statusIsError;
+    return;
+   }
+  }
+  this.noticeBar.hidden = true;
+ }
+
+ private async copyActivePaneID(): Promise<void> {
+  const paneID = this.activePaneID;
+  if (!paneID) return;
+  try {
+   if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(paneID);
+   } else {
+    await Desk.gramCopyText(paneID);
+   }
+   this.copyIcon.className = "tool-icon ti-check ctt-icon-sm";
+   this.copyLabel.textContent = "Copied";
+   this.copyLive.textContent = `Copied pane ID ${paneID}`;
+   clearTimeout(this.copyTimer);
+   this.copyTimer = setTimeout(() => {
+    this.copyIcon.className = "tool-icon ti-copy ctt-icon-sm";
+    this.copyLabel.textContent = "Copy";
+    this.copyLive.textContent = "";
+   }, 1800);
+  } catch (error) {
+   this.showGlobalNotice(`Couldn't copy pane ID: ${errorText(error)}`, true);
+  }
+ }
+}
